@@ -1,0 +1,3 @@
+
+file/model=vfosub_test
+SIMULATE/DYNAMIC, END=1.0, DTOUT=1.0E-02

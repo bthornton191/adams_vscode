@@ -38,3 +38,16 @@ doc/presentations/adams-vscode-intro/openscreen
 test/files/agent_demo/mylog.log
 *.vsix
 test/pyrightconfig.json
+test/files/user_sub_test/*.gra
+test/files/user_sub_test/*.msg
+test/files/user_sub_test/*.req
+test/files/user_sub_test/*.res
+test/files/user_sub_test/*.exp
+test/files/user_sub_test/*.dll
+test/files/user_sub_test/*.ilk
+test/files/user_sub_test/*.lib
+test/files/user_sub_test/*.pdb
+test/files/user_sub_test/*.obj
+test/files/user_sub_test/slv_c_utils.h
+**/mysolver.def
+**/mysolver.bat

@@ -30,17 +30,39 @@ Always add tests for new features and bug fixes. Tests should cover both expecte
 - Use `test/utils.js` helpers (`waitForAdamsConnection`, socket helpers) rather than reimplementing connection logic.
 - Place test working files under `test/working_directory/`.
 
-### Two test tiers
+### How tests are actually run
 
-**Unit tests** (hover provider, completion provider, etc.) have no Adams dependency and can run directly with Mocha:
+There is **one authoritative test runner**, and it always runs the **whole suite** inside a real VS Code extension host with Adams View booted. There is no supported way to run a single suite in isolation through the official runner.
+
+Both official entry points behave identically:
+
+- **`npm test`** → `run-tests.js` → `@vscode/test-cli`, configured by `.vscode-test.js`. It globs **all** `test/**/*.test.js`.
+- **"Run Extension Tests"** launch config (F5 in `.vscode/launch.json`) → `--extensionTestsPath=test/index.js`, which globs **all** `test/**/*.test.js` via `Mocha`.
+
+Both:
+
+- provide the **real `vscode` module** (extension host) — not a stub,
+- run `test/global_fixture.cjs` `mochaGlobalSetup()`, which **launches Adams View** in `test/working_directory/` before any test executes (and kills it in teardown),
+- therefore **require a working Adams installation** to complete, even for suites that never touch Adams.
+
+Consequence for new features: just drop `test/<feature>.test.js` next to the others — the `**/*.test.js` glob picks it up automatically. No runner wiring is needed. Verify your feature by running the full suite (`npm test` or the F5 launch) with Adams available. This is how the Adams-touching suites (e.g. `debug_in_adams.test.js`) and the pure-logic suites (e.g. `cmd_hover_provider.test.js`) are both verified in practice.
+
+### Optional: fast, Adams-free iteration on pure-logic suites (dev-only)
+
+For suites that exercise **pure logic only** (parsers, string helpers) and do not need real VS Code APIs, you *can* iterate faster outside the extension host with plain Mocha:
 
 ```
 node_modules\.bin\mocha --ui tdd test/cmd_hover_provider.test.js
 ```
 
-These tests use `require("vscode")`, which is satisfied by the minimal stub at `node_modules/vscode/index.js`. That stub only exposes `Hover`, `MarkdownString`, and `Position` — enough for the current unit tests. If you add a test that needs another VS Code API, extend the stub. The real VS Code extension host always intercepts `require("vscode")` before reaching `node_modules`, so the stub is only active in the Mocha CLI context and does not affect the running extension.
+This is a **developer convenience, not the source of truth** — it is not wired into `npm test`, and it depends on a **minimal, hand-made `vscode` stub at `node_modules/vscode/index.js`**. Important caveats:
 
-**Integration tests** (anything in `global_fixture.cjs` that connects to Adams View) require the full extension host. Run them via the **"Run Extension Tests"** launch configuration in `.vscode/launch.json` (F5 in VS Code with that config selected). This launches a VS Code extension development host that provides the real `vscode` module and runs `test/index.js` as the Mocha entry point. Adams View must be running before triggering this launch.
+- The stub is **gitignored and NOT installed by `npm install`** (it is not an npm package). On a fresh clone it will be **absent** and must be created by hand.
+- The current stub only exposes `Hover`, `MarkdownString`, and `Position`. To use this path for a suite that touches other APIs, **create/extend the stub** with the members that suite needs (e.g. `window.createOutputChannel`). Keep the source's `require("vscode")` calls **lazy (inside functions)** so importing the module for a pure-logic test does not pull in APIs the stub lacks.
+- Anything that connects to Adams or drives the debugger **cannot** use this path — those must run in the extension host (see above).
+- The real extension host always intercepts `require("vscode")` before reaching `node_modules`, so the stub only affects this manual Mocha CLI context and never the running extension.
+
+**When in doubt, verify with the full `npm test` / F5 run.** The manual Mocha path is only for tightening the loop on stub-safe logic.
 
 ### Integration test failure: "test process exited unexpectedly"
 
@@ -58,8 +80,8 @@ If only a **subset** of tests fail with real assertion messages, that is a genui
 - `resources/adamspy/` — Git submodule pointing to [adams-python-stubs](https://github.com/bthornton191/adams-python-stubs) (tracks `master`). Contains `.pyi` type stubs for the Adams View Python API. Enables Python intellisense. Run `git submodule update --init` after a fresh clone.
 
 ## Build & Publish
-- Build: `vsce package -o adams_vscode.vsix --pre-release` (task: *Build Locally*)
-- Publish: VS Code Marketplace via `vsce publish`; Open VSX via `npx ovsx publish`
+- Build: `npx --no-install vsce package -o adams_vscode.vsix --pre-release` (task: *Build Locally*). The `vsce` binary is provided by the local `@vscode/vsce` devDependency (`node_modules/.bin/vsce`); always invoke it via `npx --no-install vsce` so it resolves the project-local version and never silently fetches the deprecated global `vsce` package. Bare `vsce` in shell tasks fails because VS Code shell tasks do not add `node_modules/.bin` to PATH.
+- Publish: VS Code Marketplace via `npx --no-install vsce publish`; Open VSX via `npx ovsx publish`
 - Versioning follows semver; update `CHANGELOG.md` with every meaningful change.
 
 ## Adams CMD LSP (Python Package)

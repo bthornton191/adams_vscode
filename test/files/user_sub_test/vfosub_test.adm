@@ -1,0 +1,108 @@
+Adams View model name: vfosub_test
+!
+!-------------------------------- SYSTEM UNITS ---------------------------------
+!
+UNITS/
+, FORCE = POUND_FORCE
+, MASS = POUND_MASS
+, LENGTH = INCH
+, TIME = SECOND
+!
+!----------------------------------- PARTS -------------------------------------
+!
+!----------------------------------- Ground ------------------------------------
+!
+!                            adams_view_name='ground'
+PART/1
+, GROUND
+!
+!                           adams_view_name='MARKER_3'
+MARKER/3
+, PART = 1
+!
+!                           adams_view_name='MARKER_5'
+MARKER/5
+, PART = 1
+!
+!                          adams_view_name='FMARKER_6'
+MARKER/6
+, PART = 1
+, FLOATING
+!
+!------------------------------------ Part -------------------------------------
+!
+!                            adams_view_name='PART_2'
+PART/2
+, MASS = 422.0833184
+, CM = 7
+, IP = 8504.995879, 8504.995879, 8504.995879
+!
+!                           adams_view_name='MARKER_1'
+MARKER/1
+, PART = 2
+!
+!                           adams_view_name='MARKER_2'
+MARKER/2
+, PART = 2
+!
+!                           adams_view_name='MARKER_4'
+MARKER/4
+, PART = 2
+!
+!                              adams_view_name='cm'
+MARKER/7
+, PART = 2
+!
+!                         adams_view_name='ELLIPSOID_1'
+GRAPHICS/3
+, ELLIPSOID
+, CM = 1
+, XSCALE = 14.19508376
+, YSCALE = 14.19508376
+, ZSCALE = 14.19508376
+!
+!------------------------------ DYNAMIC GRAPHICS -------------------------------
+!
+!                  adams_view_name='BUSHING_1_force_graphic_1'
+GRAPHICS/1
+, FORCE
+, ETYPE = BUSHING
+, EID = 1
+, EMARKER = 2
+!
+!                   adams_view_name='VFORCE_1_force_graphic_1'
+GRAPHICS/2
+, FORCE
+, ETYPE = VFORCE
+, EID = 1
+, EMARKER = 4
+!
+!----------------------------------- FORCES ------------------------------------
+!
+!                          adams_view_name='BUSHING_1'
+BUSHING/1
+, I = 2
+, J = 3
+, C = 1, 1, 1
+, K = 1000, 1000, 1000
+, CT = 57.29577951, 57.29577951, 57.29577951
+, KT = 57295.77951, 57295.77951, 57295.77951
+!
+!                           adams_view_name='VFORCE_1'
+VFORCE/1
+, I = 4
+, JFLOAT = 6
+, RM = 5
+, FUNCTION = USER(0)\
+, ROUTINE = subs::Vfosub
+!
+!----------------------------- ANALYSIS SETTINGS -------------------------------
+!
+OUTPUT/
+, REQSAVE
+, GRSAVE
+!
+RESULTS/
+, XRF
+!
+END

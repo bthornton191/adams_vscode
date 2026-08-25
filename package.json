@@ -3,7 +3,7 @@
     "displayName": "MSC Adams",
     "publisher": "savvyanalyst",
     "description": "Support for the MSC Adams lanugages",
-    "version": "2.3.1",
+    "version": "2.4.0",
     "repository": {
         "type": "git",
         "url": "https://github.com/bthornton191/adams_vscode.git"
@@ -31,6 +31,8 @@
         "onCommand:msc_adams.openInView",
         "onCommand:msc_adams.openViewHere",
         "onCommand:msc_adams.openAdamsTerminal",
+        "onCommand:msc_adams.runSolver",
+        "onCommand:msc_adams.debugSolver",
         "onTerminalProfile:msc_adams.adamsTerminal"
     ],
     "icon": "./images/adams.png",
@@ -85,6 +87,22 @@
                 "command": "msc_adams.loadStubFiles",
                 "title": "MSC Adams: Load adamspy stub files",
                 "icon": "resources/icons/adams.svg"
+            },
+            {
+                "command": "msc_adams.runSolver",
+                "title": "Run in Adams Solver",
+                "icon": {
+                    "light": "resources/icons/adams_run_light.svg",
+                    "dark": "resources/icons/adams_run_dark.svg"
+                }
+            },
+            {
+                "command": "msc_adams.debugSolver",
+                "title": "Debug in Adams Solver",
+                "icon": {
+                    "light": "resources/icons/adams_debug_light.svg",
+                    "dark": "resources/icons/adams_debug_dark.svg"
+                }
             }
         ],
         "terminal": {
@@ -106,6 +124,16 @@
                     "command": "msc_adams.openViewHere",
                     "when": "explorerResourceIsFolder == true",
                     "group": "navigation"
+                },
+                {
+                    "command": "msc_adams.runSolver",
+                    "when": "resourceExtname == .acf",
+                    "group": "navigation@10"
+                },
+                {
+                    "command": "msc_adams.debugSolver",
+                    "when": "resourceExtname == .acf",
+                    "group": "navigation@11"
                 }
             ],
             "editor/title": [
@@ -285,6 +313,12 @@
                         "title": "Adams Launch Command",
                         "default": "mdi.bat",
                         "description": "Path to the mdi.bat file in your Adams installation. Located in the common folder."
+                    },
+                    "msc-adams.solver.userLib": {
+                        "type": "string",
+                        "title": "Solver User Library",
+                        "default": "",
+                        "description": "Path to the user subroutine DLL to load when using 'Debug in Adams Solver'. Leave empty to auto-detect a debug-built DLL (a .dll with a matching .pdb) next to the .acf file. The DLL must be built with debug info for breakpoints to bind."
                     },
                     "msc-adams.debugOptions": {
                         "type": "object",

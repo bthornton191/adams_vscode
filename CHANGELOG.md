@@ -1,6 +1,7 @@
 # Changelog
 
 - [Changelog](#changelog)
+  - [2.4.0 (August 24th 2026)](#240-august-24th-2026)
   - [2.3.1 (July 22nd 2026)](#231-july-22nd-2026)
   - [2.3.0 (July 22nd 2026)](#230-july-22nd-2026)
   - [2.2.4 (June 24th 2026)](#224-june-24th-2026)
@@ -83,6 +84,13 @@
     - [Snippets](#snippets)
     - [Improvements to the Adams View Python stub files](#improvements-to-the-adams-view-python-stub-files)
     - [Improvements to Debugger](#improvements-to-debugger)
+
+## 2.4.0 (August 24th 2026)
+
+- **Added** "Run in Adams Solver" and "Debug in Adams Solver" explorer context-menu commands for `.acf` files (Windows-only). "Run in Adams Solver" launches `mdi.bat ru-s <acf>` in a visible Adams terminal. "Debug in Adams Solver" launches the solver through Adams' own debug path (`mdi.bat ru-user <dll> <acf>`) in a hidden Adams terminal so Adams sets up the full runtime environment (PATH, license, memory model); it intercepts Adams' debugger launch (a bare `devenv` invocation) by prepending a generated `devenv.bat` shim to `PATH`, which starts `solver.exe` **paused** (via the solver's `-pause` flag), then attaches the `cppvsdbg` (C/C++) debugger to the paused process and releases it. Holding the solver paused makes the attach race-free (an earlier PID-snapshot approach could not attach in time because the solver for small models exits in tens of milliseconds). Breakpoints in user subroutine source (GFOSUB, VFOSUB, SFOSUB, etc.) are hit as the solver reaches them.
+  - Requires a **debug-built** user library — a `.pdb` beside the `.dll`, which is what triggers Adams' debug-launch path. The extension auto-detects a `.dll` with a matching `.pdb` next to the `.acf` (prompting if several exist); a specific DLL can be set via `msc-adams.solver.userLib`.
+  - On failure to start the solver, the otherwise-hidden Adams terminal is revealed for diagnostics.
+  - **Note on `ms-vscode.cpptools`:** it is intentionally **not** declared as an `extensionDependency`. The `cppvsdbg` debugger it provides is only needed by the "Debug in Adams Solver" path, which most users will never use, and cpptools is a large (~100 MB) install. Requiring it up front would burden every user for a rarely-used feature, so it is instead checked at runtime and installed on demand only when solver debugging is first invoked.
 
 ## 2.3.1 (July 22nd 2026)
 
