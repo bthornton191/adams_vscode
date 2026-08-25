@@ -1,6 +1,7 @@
 # Changelog
 
 - [Changelog](#changelog)
+  - [2.4.1 (August 25th 2026)](#241-august-25th-2026)
   - [2.4.0 (August 24th 2026)](#240-august-24th-2026)
   - [2.3.1 (July 22nd 2026)](#231-july-22nd-2026)
   - [2.3.0 (July 22nd 2026)](#230-july-22nd-2026)
@@ -84,6 +85,11 @@
     - [Snippets](#snippets)
     - [Improvements to the Adams View Python stub files](#improvements-to-the-adams-view-python-stub-files)
     - [Improvements to Debugger](#improvements-to-debugger)
+
+## 2.4.1 (August 25th 2026)
+
+- **Fixed** The "Build Locally" and publish tasks failed with `'vsce' is not recognized` / `Unknown command: "vsce"`. VS Code shell tasks do not add `node_modules/.bin` to `PATH`, so bare `vsce` resolved to nothing (or, via `npx`, to the deprecated global `vsce@2.15.0` with an incompatible CLI). The `tasks.json` commands now invoke the project-local `@vscode/vsce` via `npx --no-install vsce`.
+- **Fixed** `vscode:prepublish` ran `npm ci --omit=dev`, which deleted the local `@vscode/vsce` toolchain (a devDependency) mid-package; vsce then aborted with `Cannot find package '@secretlint/node'`. Changed the prepublish step to `npm ci` (full, reproducible install) — vsce's built-in `npm ls --production` filtering already excludes devDependencies from the VSIX, so no dev deps leak in and the required production deps (`@vscode/extension-telemetry`, `vscode-languageclient`) are still included.
 
 ## 2.4.0 (August 24th 2026)
 
