@@ -29,31 +29,66 @@ function get_parents(p, n) {
     return result;
 }
 
-/**
- * Get the latest installed version of Adams
- * and return the two paths in a list.
- * @returns {path.ParsedPath}
- */
-function getLatestAdamsVersions() {
-    const win = process.platform === "win32";
+// Release install folders look like 2026_1 or 2023_4_1. Pre-release builds
+// (2026_2_ga, 2026_2_RC-011803, 2026_2_Beta-011281) are excluded so the test
+// Adams version never silently changes when a dev build is installed.
+const RELEASE_DIR_PATTERN = /^\d+_\d+(_\d+)?$/;
 
-    const adamsLaunchCmd = process.env.ADAMS_LAUNCH_COMMAND;
+function compareVersionDirs(a, b) {
+    const pa = a.split("_").map(Number);
+    const pb = b.split("_").map(Number);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        const diff = (pa[i] || 0) - (pb[i] || 0);
+        if (diff !== 0) {
+            return diff;
+        }
+    }
+    return 0;
+}
+
+/**
+ * Resolve the Adams launch command the test suite runs against.
+ *
+ * ADAMS_TEST_LAUNCH_COMMAND pins an exact install and wins when set.
+ * Otherwise the newest *release* install next to ADAMS_LAUNCH_COMMAND is used.
+ *
+ * @param {object} [env] - Environment variables (defaults to process.env)
+ * @param {string} [platform] - Platform (defaults to process.platform)
+ * @returns {string|null} Path to mdi.bat (Windows) or mdi, or null if unresolved
+ */
+function getLatestAdamsVersions(env = process.env, platform = process.platform) {
+    const win = platform === "win32";
+    const p = win ? path.win32 : path.posix;
+
+    if (env.ADAMS_TEST_LAUNCH_COMMAND) {
+        return env.ADAMS_TEST_LAUNCH_COMMAND;
+    }
+
+    const adamsLaunchCmd = env.ADAMS_LAUNCH_COMMAND;
 
     if (!adamsLaunchCmd) {
-        console.error("ADAMS_LAUNCH_COMMAND environment variable is not set.");
+        console.error("Neither ADAMS_TEST_LAUNCH_COMMAND nor ADAMS_LAUNCH_COMMAND is set.");
         return null;
     }
 
-    // Get the path to the adams installations
-    var adams_path = path.format(get_parents(path.parse(adamsLaunchCmd), win ? 3 : 2));
+    // Folder holding all Adams installs (e.g. C:\Program Files\MSC.Software\Adams)
+    let adams_path = adamsLaunchCmd;
+    for (let i = 0; i < (win ? 3 : 2); i++) {
+        adams_path = p.dirname(adams_path);
+    }
 
-    // Get the list of all directories that match the pattern \d+_\d+(_\d+)?
-    const adams_versions = fs.readdirSync(adams_path).filter((f) => f.match(/\d+_\d+(_\d+)?/));
-    const latest = adams_versions.sort().reverse()[0];
+    const releases = fs
+        .readdirSync(adams_path)
+        .filter((f) => RELEASE_DIR_PATTERN.test(f))
+        .sort(compareVersionDirs);
 
-    return win
-        ? path.join(adams_path, latest, "common", "mdi.bat")
-        : path.join(adams_path, latest, "mdi");
+    if (releases.length === 0) {
+        console.error(`No Adams release installs found in ${adams_path}.`);
+        return null;
+    }
+
+    const latest = releases[releases.length - 1];
+    return win ? p.join(adams_path, latest, "common", "mdi.bat") : p.join(adams_path, latest, "mdi");
 }
 
 exports.waitForAdamsConnection = waitForAdamsConnection;

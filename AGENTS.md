@@ -45,6 +45,8 @@ Both:
 - run `test/global_fixture.cjs` `mochaGlobalSetup()`, which **launches Adams View** in `test/working_directory/` before any test executes (and kills it in teardown),
 - therefore **require a working Adams installation** to complete, even for suites that never touch Adams.
 
+**Which Adams install the suite uses** (`getLatestAdamsVersions` in `test/utils.js`, called from `.vscode-test.js`): if `ADAMS_TEST_LAUNCH_COMMAND` is set to an `mdi.bat` (or Linux `mdi`) path, that install is used. Otherwise the newest **release** folder (e.g. `2026_1`, `2023_4_1`) next to `ADAMS_LAUNCH_COMMAND` is picked by numeric version; pre-release folders such as `2026_2_ga`, `2026_2_RC-…` and `2026_2_Beta-…` are ignored. Set `ADAMS_TEST_LAUNCH_COMMAND` to test against a specific build.
+
 Consequence for new features: just drop `test/<feature>.test.js` next to the others — the `**/*.test.js` glob picks it up automatically. No runner wiring is needed. Verify your feature by running the full suite (`npm test` or the F5 launch) with Adams available. This is how the Adams-touching suites (e.g. `debug_in_adams.test.js`) and the pure-logic suites (e.g. `cmd_hover_provider.test.js`) are both verified in practice.
 
 ### Optional: fast, Adams-free iteration on pure-logic suites (dev-only)
