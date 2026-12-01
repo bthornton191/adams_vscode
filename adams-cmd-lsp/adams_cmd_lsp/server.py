@@ -104,6 +104,14 @@ _background_scans = False
 _main_loop = None                    # pygls event loop, captured in on_initialized
 _scan_lock = threading.Lock()        # serializes workspace scans
 _scan_threads: list = []             # live/finished scan threads (for joining)
+# Paths changed (didOpen/didSave/didChangeWatchedFiles) while a scan is in
+# flight: norm-path -> path. None when no scan is running. Handlers update the
+# LIVE objects meanwhile; at swap time these paths are re-synced in the fresh
+# objects from disk (dropped if deleted) so the scan never resurrects a deleted
+# file or keeps a stale read. _scan_generation counts scans (diagnostics/tests).
+_scan_dirty = None
+_scan_dirty_lock = threading.Lock()
+_scan_generation = 0
 
 # ---------------------------------------------------------------------------
 # $variable navigation helpers
@@ -687,6 +695,7 @@ def _validate_document(uri, text):
 @server.feature(types.TEXT_DOCUMENT_DID_OPEN)
 def did_open(params: types.DidOpenTextDocumentParams):
     doc = params.text_document
+    _mark_scan_dirty(_uri_to_path(doc.uri))
     _validate_document(doc.uri, doc.text)
     _index_document(doc.uri, doc.text)
     _update_doc_cache(doc.uri, doc.text)
@@ -722,6 +731,7 @@ def did_close(params: types.DidCloseTextDocumentParams):
 
 @server.feature(types.TEXT_DOCUMENT_DID_SAVE)
 def did_save(params: types.DidSaveTextDocumentParams):
+    _mark_scan_dirty(_uri_to_path(params.text_document.uri))
     doc = server.workspace.get_text_document(params.text_document.uri)
     _validate_document(params.text_document.uri, doc.source)
     _index_document(params.text_document.uri, doc.source)
@@ -2407,6 +2417,8 @@ def did_change_configuration(params: types.DidChangeConfigurationParams):
 @server.feature(types.WORKSPACE_DID_CHANGE_WATCHED_FILES)
 def did_change_watched_files(params: types.DidChangeWatchedFilesParams):
     """Update the macro registry and object index when watched files change."""
+    for event in params.changes:
+        _mark_scan_dirty(_uri_to_path(event.uri))
     if _macro_registry is None:
         return
 
@@ -2491,11 +2503,15 @@ def _run_on_main(fn):
     Called from scan threads to install results, log and publish diagnostics
     on the thread that runs every handler, so no handler ever observes a
     half-installed registry and stdout writes are never interleaved. Runs *fn*
-    inline when there is no loop (unit tests) or when already on the loop.
+    inline only when no loop was captured (library/test use) or when already
+    on the loop thread. If the loop is closed or stops (server shutting down)
+    *fn* is dropped and None is returned.
     """
     loop = _main_loop
-    if loop is None or loop.is_closed():
+    if loop is None:
         return fn()
+    if loop.is_closed() or not loop.is_running():
+        return None
     try:
         if asyncio.get_running_loop() is loop:
             return fn()
@@ -2511,14 +2527,17 @@ def _run_on_main(fn):
         except BaseException as exc:  # noqa: BLE001
             fut.set_exception(exc)
 
-    loop.call_soon_threadsafe(_call)
+    try:
+        loop.call_soon_threadsafe(_call)
+    except RuntimeError:  # loop closed between the check and the call
+        return None
     while True:
         try:
             return fut.result(timeout=0.5)
         except concurrent.futures.TimeoutError:
             if loop.is_closed() or not loop.is_running():
-                fut.cancel()
-                raise RuntimeError("server event loop stopped") from None
+                if fut.cancel():
+                    return None
 
 
 def _log(message_type, message):
@@ -2538,7 +2557,11 @@ def _start_workspace_scan(workspace_paths, build_index=True, scan_macros=True,
     paths = list(workspace_paths)
 
     def _job():
+        global _scan_dirty, _scan_generation  # noqa: PLW0603
         with _scan_lock:
+            with _scan_dirty_lock:
+                _scan_dirty = {}
+                _scan_generation += 1
             try:
                 _run_workspace_scan(paths, build_index, scan_macros, scan_udes, log_results)
             except Exception as exc:  # noqa: BLE001 — never let a scan kill the server
@@ -2546,6 +2569,9 @@ def _start_workspace_scan(workspace_paths, build_index=True, scan_macros=True,
                     _log(types.MessageType.Warning, f"Adams workspace scan failed: {exc}")
                 except Exception:  # noqa: BLE001
                     pass
+            finally:
+                with _scan_dirty_lock:
+                    _scan_dirty = None
 
     if not _background_scans:
         _job()
@@ -2569,19 +2595,38 @@ def _open_documents():
     return list(docs.items()) if docs else []
 
 
+def _mark_scan_dirty(path):
+    """Record *path* as changed while a scan is in flight (no-op otherwise)."""
+    if not path:
+        return
+    with _scan_dirty_lock:
+        if _scan_dirty is not None:
+            _scan_dirty[_norm_path(path)] = path
+
+
+def _scan_dirty_paths():
+    with _scan_dirty_lock:
+        return list(_scan_dirty.values()) if _scan_dirty else []
+
+
+def _norm_path(path):
+    return os.path.normcase(os.path.normpath(os.path.abspath(path)))
+
+
 def _run_workspace_scan(workspace_paths, build_index, scan_macros, scan_udes, log_results):
-    """Body of a workspace scan (runs on the scan thread when backgrounded)."""
+    """Body of a workspace scan (runs on the scan thread when backgrounded).
+
+    The macro/UDE registries are scanned and installed first (cheap, and an
+    empty registry means false E001s on every macro call), then the reference
+    index is built and swapped in as a second step.
+    """
+    if scan_macros and _scan_workspace_macros and _macro_registry is not None:
+        _scan_registries(workspace_paths, scan_udes, log_results)
     if build_index:
         _build_index_for_workspace(workspace_paths)
-        if _schema is not None:
-            def _reindex_open_docs():
-                # Open buffers win over what the walk read from disk.
-                for uri, doc in _open_documents():
-                    _index_document(uri, doc.source)
-                    _refresh_object_index_for_file(uri, doc.source)
-            _run_on_main(_reindex_open_docs)
-    if not scan_macros or not _scan_workspace_macros or _macro_registry is None:
-        return
+
+
+def _scan_registries(workspace_paths, scan_udes, log_results):
     macro_patterns = list(_macro_patterns)
     macro_ignore = list(_macro_ignore_patterns) or None
     ude_patterns = list(_ude_patterns)
@@ -2615,6 +2660,7 @@ def _install_scan_results(new_macros, new_udes, log_results):
     against the incomplete registry (false E001s) are corrected.
     """
     global _macro_registry, _ude_registry  # noqa: PLW0603
+    dirty = _scan_dirty_paths()
     live = _macro_registry
     if live is not None:
         for key, macro_def in list(live.items()):
@@ -2628,6 +2674,26 @@ def _install_scan_results(new_macros, new_udes, log_results):
                 if key not in new_udes._definitions:
                     new_udes.register(ude_def)
         _ude_registry = new_udes
+    # Files changed/deleted while the scan ran: re-sync from disk.
+    for path in dirty:
+        _macro_registry.unregister_by_file(path)
+        if new_udes is not None and _ude_registry is not None:
+            try:
+                _ude_registry.unregister_by_file(str(Path(path).resolve()))
+            except OSError:
+                _ude_registry.unregister_by_file(path)
+        if not os.path.isfile(path):
+            continue
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        try:
+            _refresh_macro_file(_path_to_uri(path), text)
+            if new_udes is not None:
+                _refresh_ude_file(_path_to_uri(path), text)
+        except Exception:  # noqa: BLE001
+            pass
     open_docs = _open_documents()
     for uri, doc in open_docs:
         try:
@@ -2731,6 +2797,30 @@ def _build_index_for_workspace(workspace_paths):
         new_object_index.absorb_missing_files(_object_index)
         _macro_index = new_macro_index
         _object_index = new_object_index
+        # Files changed/deleted while the walk ran: re-sync from disk.
+        for path in _scan_dirty_paths():
+            norm = _norm_path(path)
+            for key in [k for k in _macro_index.all_files() if _norm_path(k) == norm]:
+                _macro_index.remove_file(key)
+            obj_keys = set(_object_index._defs_by_file) | set(_object_index._refs_by_file)
+            for key in [k for k in obj_keys if _norm_path(k) == norm]:
+                _object_index.remove_file(key)
+            if not os.path.isfile(path):
+                continue
+            key = str(Path(path))
+            try:
+                text = Path(path).read_text(encoding="utf-8", errors="replace")
+                _macro_index.update_file(key, index_file_text(text, schema, source_file=key))
+                _macro_index.record_mtime(key)
+                defs, obj_refs = index_file_objects(text, schema, source_file=key)
+                _object_index.update_file(key, defs, obj_refs)
+                _object_index.record_mtime(key)
+            except Exception:  # noqa: BLE001
+                pass
+        # Open buffers win over what the walk read from disk.
+        for uri, doc in _open_documents():
+            _index_document(uri, doc.source)
+            _refresh_object_index_for_file(uri, doc.source)
         if indexed:
             server.window_log_message(
                 types.LogMessageParams(

@@ -4441,12 +4441,27 @@ def scan_state(monkeypatch):
 
 
 def test_background_scans_off_by_default_for_library_use():
-    """Importing the server (tests, scripts) scans inline; main() opts into the thread."""
-    import inspect
-    import re
-    src = inspect.getsource(srv)
-    assert re.search(r"^_background_scans = False\b", src, re.M)
-    assert "_background_scans = True" in inspect.getsource(srv.main)
+    """A fresh import scans inline (deterministic library/test use)."""
+    import subprocess
+    out = subprocess.run(
+        [sys.executable, "-c", "import adams_cmd_lsp.server as s; print(s._background_scans)"],
+        capture_output=True, text=True, timeout=120,
+        cwd=os.path.join(os.path.dirname(__file__), ".."),
+    )
+    assert out.stdout.strip() == "False", out.stderr
+
+
+def test_main_turns_background_scans_on(monkeypatch, scan_state):
+    """The real server entry point scans in the background."""
+    import types as python_types
+    seen = []
+    monkeypatch.setattr(srv, "_macro_show_hint", True)
+    monkeypatch.setattr(sys, "argv", ["adams-cmd-lsp", "--stdio"])
+    monkeypatch.setattr(
+        srv, "server", python_types.SimpleNamespace(start_io=lambda: seen.append(srv._background_scans))
+    )
+    srv.main()
+    assert seen == [True]
 
 
 def test_on_initialized_returns_before_background_scan_finishes(tmp_path, monkeypatch, scan_state):
@@ -4582,3 +4597,163 @@ def test_scan_results_are_installed_on_the_event_loop_thread(tmp_path, monkeypat
         loop.call_soon_threadsafe(loop.stop)
         t.join(5)
         loop.close()
+
+
+
+def _block_first_install(monkeypatch):
+    """Make the first _run_on_main call (the scan's swap) wait until released."""
+    import threading
+    started, release = threading.Event(), threading.Event()
+    real = srv._run_on_main
+    state = {"first": True}
+
+    def blocking(fn):
+        if state["first"]:
+            state["first"] = False
+            started.set()
+            assert release.wait(10)
+        return real(fn)
+
+    monkeypatch.setattr(srv, "_run_on_main", blocking)
+    return started, release
+
+
+def _watched(*events):
+    return types.DidChangeWatchedFilesParams(
+        changes=[types.FileEvent(uri=p.as_uri(), type=t) for p, t in events]
+    )
+
+
+def test_registry_swap_honours_files_deleted_or_changed_mid_scan(tmp_path, monkeypatch, scan_state):
+    """A .mac deleted after the scan read it is not resurrected; a changed one is not stale."""
+    (tmp_path / "m").mkdir()
+    gone, changed = tmp_path / "m" / "gone.mac", tmp_path / "m" / "changed.mac"
+    gone.write_text("!USER_ENTERED_COMMAND cdm gone\n", encoding="utf-8")
+    changed.write_text("!USER_ENTERED_COMMAND cdm old_name\n", encoding="utf-8")
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path))
+    monkeypatch.setattr(srv, "_validate_document", lambda u, t: None)
+    monkeypatch.setattr(srv, "_workspace_roots", [str(tmp_path)])
+    monkeypatch.setattr(srv, "_background_scans", True)
+    started, release = _block_first_install(monkeypatch)
+
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+    assert started.wait(10)
+    gone.unlink()
+    changed.write_text("!USER_ENTERED_COMMAND cdm new_name\n", encoding="utf-8")
+    srv.did_change_watched_files(_watched(
+        (gone, types.FileChangeType.Deleted), (changed, types.FileChangeType.Changed)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+
+    reg = srv._macro_registry
+    assert not reg.has_command("cdm gone")
+    assert not reg.has_command("cdm old_name")
+    assert reg.has_command("cdm new_name")
+
+
+def test_ude_swap_honours_file_deleted_mid_scan(tmp_path, monkeypatch, scan_state):
+    """A UDE definition file deleted mid-scan is not resurrected by the swap."""
+    ude = tmp_path / "u" / "defs.cmd"
+    ude.parent.mkdir()
+    ude.write_text("ude create definition definition_name=.lib.gone_ude parameters=$model.k\n",
+                   encoding="utf-8")
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path))
+    monkeypatch.setattr(srv, "_validate_document", lambda u, t: None)
+    monkeypatch.setattr(srv, "_workspace_roots", [str(tmp_path)])
+    monkeypatch.setattr(srv, "_background_scans", True)
+    started, release = _block_first_install(monkeypatch)
+
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+    assert started.wait(10)
+    ude.unlink()
+    srv.did_change_watched_files(_watched((ude, types.FileChangeType.Deleted)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._ude_registry.lookup(".lib.gone_ude") is None
+
+
+def test_index_swap_honours_files_deleted_or_changed_mid_scan(tmp_path, monkeypatch, scan_state):
+    """Reference/object index: no definitions into a deleted file, no stale definitions."""
+    gone, changed = tmp_path / "gone.cmd", tmp_path / "changed.cmd"
+    mk = "part create rigid_body name_and_position part_name = {}\n"
+    gone.write_text(mk.format(".m.pa"), encoding="utf-8")
+    changed.write_text(mk.format(".m.pb"), encoding="utf-8")
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path))
+    monkeypatch.setattr(srv, "_validate_document", lambda u, t: None)
+    monkeypatch.setattr(srv, "_background_scans", True)
+    started, release = _block_first_install(monkeypatch)
+
+    srv._start_workspace_scan([str(tmp_path)], scan_macros=False)
+    assert started.wait(10)
+    gone.unlink()
+    changed.write_text(mk.format(".m.pc"), encoding="utf-8")
+    srv.did_change_watched_files(_watched(
+        (gone, types.FileChangeType.Deleted), (changed, types.FileChangeType.Changed)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+
+    assert srv._object_index.get_definitions(".m.pa") == []
+    assert srv._object_index.get_definitions(".m.pb") == []
+    assert srv._object_index.get_definitions(".m.pc")
+    assert not any(os.path.basename(f) == "gone.cmd" for f in srv._macro_index.all_files())
+
+
+def test_registries_are_installed_before_the_reference_index_is_built(tmp_path, monkeypatch, scan_state):
+    """Macro/UDE registries (cheap) go live first so open docs lose false E001s quickly;
+    the slow reference index follows as a second step."""
+    (tmp_path / "t.mac").write_text("!USER_ENTERED_COMMAND cdm early\n", encoding="utf-8")
+    order = []
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path, {"file:///C:/x/a.cmd": "cdm early\n"}))
+    monkeypatch.setattr(srv, "_validate_document", lambda u, t: order.append("relint"))
+    monkeypatch.setattr(
+        srv, "_build_index_for_workspace",
+        lambda paths: order.append(("index", srv._macro_registry.has_command("cdm early"))),
+    )
+    srv._start_workspace_scan([str(tmp_path)])
+    assert order == ["relint", ("index", True)]
+
+
+def test_run_on_main_drops_work_when_loop_not_running():
+    """With a captured loop that is stopped or closed (shutdown), work is dropped, not run
+    on the scan thread."""
+    import asyncio
+    called = []
+    loop = asyncio.new_event_loop()
+    try:
+        orig = srv._main_loop
+        srv._main_loop = loop
+        assert srv._run_on_main(lambda: called.append(1) or 5) is None
+        loop.close()
+        assert srv._run_on_main(lambda: called.append(2) or 5) is None
+    finally:
+        srv._main_loop = orig
+        if not loop.is_closed():
+            loop.close()
+    assert called == []
+    if srv._main_loop is None:  # no loop captured: library use runs inline
+        assert srv._run_on_main(lambda: 9) == 9
+
+
+def test_raising_scan_logs_warning_and_server_stays_usable(tmp_path, monkeypatch, scan_state):
+    """A scan that raises logs a warning, clears the in-flight state, and a later scan works."""
+    logs = []
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path, logs=logs))
+    monkeypatch.setattr(srv, "_background_scans", True)
+    monkeypatch.setattr(srv, "_scan_workspace_macros", False)
+    real_build = srv._build_index_for_workspace
+
+    def boom(paths):
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(srv, "_build_index_for_workspace", boom)
+    srv._start_workspace_scan([str(tmp_path)])
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert any("workspace scan failed" in m and "disk on fire" in m for m in logs), logs
+    assert srv._scan_dirty is None
+
+    (tmp_path / "a.cmd").write_text("part create rigid_body name_and_position part_name = .m.ok\n",
+                                    encoding="utf-8")
+    monkeypatch.setattr(srv, "_build_index_for_workspace", real_build)
+    srv._start_workspace_scan([str(tmp_path)])
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._object_index.get_definitions(".m.ok")
