@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from .macros import DEFAULT_IGNORE_DIRS
+from .macros import DEFAULT_IGNORE_DIRS, iter_glob_files
 
 
 # ---------------------------------------------------------------------------
@@ -386,18 +386,22 @@ DEFAULT_UDE_PATTERNS = ["**/*.cmd"]
 
 
 def scan_ude_globs(root, patterns=None, ignore_patterns=None):
-    """Resolve *patterns* against *root* and return matching file Paths."""
+    """Resolve *patterns* against *root* and return matching file Paths.
+
+    Folders in DEFAULT_IGNORE_DIRS or covered by a trailing-``*`` ignore pattern
+    (e.g. ``.worktrees/*``) are pruned during the walk instead of being walked
+    and filtered afterwards (see ``macros.iter_glob_files``).
+    """
     if patterns is None:
         patterns = DEFAULT_UDE_PATTERNS
     ignore_patterns = list(ignore_patterns or [])
+    prune = [p.replace("\\", "/") for p in ignore_patterns if p]
     root_path = Path(root)
 
     files = []
     seen = set()
     for pattern in patterns:
-        for p in root_path.glob(pattern):
-            if not p.is_file():
-                continue
+        for p in iter_glob_files(root, pattern, prune_patterns=prune):
             abs_str = str(p.resolve())
             if abs_str in seen:
                 continue

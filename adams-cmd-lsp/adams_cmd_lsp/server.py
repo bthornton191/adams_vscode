@@ -27,6 +27,7 @@ from .object_index import ObjectIndex, index_file_objects, _resolve_command_keys
 from .macros import (
     scan_macro_files, parse_macro_file, MacroRegistry, MacroDefinition, MacroParameter,
     DEFAULT_MACRO_PATTERNS, DEFAULT_IGNORE_DIRS, extract_macros_from_statements,
+    is_pruned_dir,
     _USER_ENTERED_COMMAND_RE, _COMMENT_PARAM_RE, _END_OF_PARAMETERS,
     resolve_macro_argument_name, _extract_params_from_text,
 )
@@ -770,7 +771,7 @@ def _collect_cmd_files(roots):
 
     macro_ign = _norm(_macro_ignore_patterns)
     ude_ign = _norm(_ude_ignore_patterns)
-    dir_ign = [p for p in macro_ign + ude_ign if p.endswith("*")]
+    dir_ign = macro_ign + ude_ign  # is_pruned_dir only prunes trailing-* ones
     file_ign = {".mac": macro_ign, ".cmd": ude_ign}
 
     results = []
@@ -782,11 +783,7 @@ def _collect_cmd_files(roots):
             rel_dir = os.path.relpath(dirpath, root_path).replace("\\", "/")
             rel_dir = "" if rel_dir == "." else rel_dir + "/"
             # Prune ignored directories in-place so os.walk doesn't recurse
-            dirnames[:] = [
-                d for d in dirnames
-                if d not in DEFAULT_IGNORE_DIRS
-                and not any(fnmatch.fnmatch(rel_dir + d + "/", p) for p in dir_ign)
-            ]
+            dirnames[:] = [d for d in dirnames if not is_pruned_dir(d, rel_dir + d, dir_ign)]
             for fname in filenames:
                 ext = Path(fname).suffix.lower()
                 if ext not in _index_cmd_extensions:

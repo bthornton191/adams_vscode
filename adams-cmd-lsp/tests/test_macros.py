@@ -1199,3 +1199,133 @@ def test_extract_macro_create_no_help_string():
     macros = extract_macros_from_statements(stmts, _SCHEMA)
     assert len(macros) == 1
     assert macros[0].description is None
+
+
+
+# ---------------------------------------------------------------------------
+# iter_glob_files — pruned os.walk with pathlib-glob semantics
+# ---------------------------------------------------------------------------
+
+import sys  # noqa: E402
+
+from adams_cmd_lsp import macros as _macros_mod  # noqa: E402
+from adams_cmd_lsp.macros import iter_glob_files, glob_segment_to_regex  # noqa: E402
+
+_GLOB_TREE = [
+    "a.mac", "B2.MAC", ".hidden.mac", "x1.cmd", "xy.cmd", "x9.cmd", "readme.txt",
+    "sub/b.mac", "sub/.c.mac", "sub/f1.txt", "sub/deep/e.mac", "sub/deep/deeper/z.mac",
+    ".hdir/d.mac", ".hdir/inner/.h2.mac",
+    "macros/top.mac", "macros/sub/nested.mac", "macros/sub/deep/n2.mac",
+    "other/deep/o.mac", "ab/c.mac", "ac/c.mac",
+]
+
+
+@pytest.fixture
+def glob_tree(tmp_path):
+    for rel in _GLOB_TREE:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x\n", encoding="utf-8")
+    return tmp_path
+
+
+def _rel_set(root, paths):
+    return {Path(p).relative_to(root).as_posix().lower() for p in paths}
+
+
+_PARITY_PATTERNS = [
+    "**/*.mac", "*.mac", "*", "**/*", "sub/*", "sub/*.mac", "macros/*.mac", "macros/*",
+    "**/deep/*.mac", "sub/**/*.mac", "sub/**/z.mac", "*/**/*.mac", "**/sub/**/*.mac",
+    "**/**/*.mac", "*/*.mac", "*/*/*.mac", "?1.cmd", "x?.cmd", "x[0-9].cmd",
+    "x[!0-9].cmd", "a[bc]/c.mac", "a[!b]/c.mac", ".hdir/*", ".hdir/**/*.mac",
+    "**/.c.mac", "**/.*", ".*", "nomatch/*.mac", "**/e.mac", "sub/deep/e.mac", "a.mac",
+]
+_PARITY_PATTERNS += ["sub/", "a.mac/", "**/", "./a.mac", "sub/./b.mac"]
+if sys.version_info >= (3, 13):  # older pathlib: a trailing '**' yields folders only
+    _PARITY_PATTERNS += ["**", "sub/**", ".hdir/**"]
+if os.name == "nt":  # pathlib matches case-insensitively on Windows
+    _PARITY_PATTERNS += ["*.MAC", "SUB/*.mac", "Macros/**/*.MAC"]
+
+
+@pytest.mark.parametrize("pattern", _PARITY_PATTERNS)
+def test_iter_glob_files_matches_pathlib(glob_tree, pattern):
+    """The pruned walk returns exactly the files Path.glob() returns (files only)."""
+    expected = _rel_set(glob_tree, (p for p in glob_tree.glob(pattern) if p.is_file()))
+    got = list(iter_glob_files(str(glob_tree), pattern))
+    assert len(got) == len(set(got)), "no duplicates"
+    assert _rel_set(glob_tree, got) == expected
+
+
+@pytest.mark.parametrize("segment,name,hit", [
+    ("*.mac", "a.mac", True), ("*.mac", ".h.mac", True), ("*.mac", "a.cmd", False),
+    ("?1", "x1", True), ("?1", "xx1", False), ("[ab]c", "bc", True), ("[!ab]c", "bc", False),
+    ("[!ab]c", "zc", True), ("[a-c]", "b", True), ("data[", "data[", True),
+    ("a.b", "aXb", False), ("a+b", "a+b", True), ("(x)", "(x)", True),
+])
+def test_glob_segment_to_regex(segment, name, hit):
+    """Single path-segment translator: *, ?, classes, negation, literals escaped."""
+    assert bool(glob_segment_to_regex(segment).match(name)) is hit
+
+
+def _spy_walk(monkeypatch, root):
+    visited = []
+    real_walk = os.walk
+
+    def spy(top, *a, **k):
+        for dirpath, dirnames, filenames in real_walk(top, *a, **k):
+            visited.append(os.path.relpath(dirpath, root).replace("\\", "/"))
+            yield dirpath, dirnames, filenames
+
+    monkeypatch.setattr(_macros_mod.os, "walk", spy)
+    return visited
+
+
+def test_iter_glob_files_non_recursive_pattern_stays_cheap(glob_tree, monkeypatch):
+    """'macros/*.mac' must only visit the root and macros/, not walk the whole tree."""
+    visited = _spy_walk(monkeypatch, glob_tree)
+    list(iter_glob_files(str(glob_tree), "macros/*.mac"))
+    assert set(visited) <= {".", "macros"}, visited
+
+
+def test_iter_glob_files_prunes_trailing_star_ignore(glob_tree, monkeypatch):
+    """A trailing-'*' prune pattern stops the walk descending into that folder."""
+    visited = _spy_walk(monkeypatch, glob_tree)
+    got = _rel_set(glob_tree, iter_glob_files(str(glob_tree), "**/*.mac", prune_patterns=["sub/*"]))
+    assert not any(v == "sub" or v.startswith("sub/") for v in visited), visited
+    assert "sub/b.mac" not in got and "a.mac" in got
+
+
+def test_iter_glob_files_prunes_default_ignore_dirs(tmp_path, monkeypatch):
+    """DEFAULT_IGNORE_DIRS (node_modules, .git, ...) are never descended into, at any depth."""
+    for rel in ("node_modules/x/a.mac", "pkg/.git/b.mac", "pkg/ok.mac"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x\n", encoding="utf-8")
+    visited = _spy_walk(monkeypatch, tmp_path)
+    got = _rel_set(tmp_path, iter_glob_files(str(tmp_path), "**/*.mac"))
+    assert got == {"pkg/ok.mac"}
+    assert not any("node_modules" in v or ".git" in v for v in visited), visited
+
+
+@pytest.mark.parametrize("pat", ["sub", "sub/", "sub/*.mac", "su?", "**/b.mac"])
+def test_iter_glob_files_non_trailing_star_does_not_prune(glob_tree, pat):
+    """Only patterns ending in '*' prune folders (same rule as the reference index)."""
+    got = _rel_set(glob_tree, iter_glob_files(str(glob_tree), "**/*.mac", prune_patterns=[pat]))
+    assert "sub/deep/e.mac" in got
+
+
+def test_scan_macro_globs_does_not_descend_into_ignored_folder(tmp_path, monkeypatch):
+    """--macro-ignore-paths '.worktrees/*' keeps the macro scan out of .worktrees entirely."""
+    for rel in ("real.mac", ".worktrees/a/src/copy.mac"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("!USER_ENTERED_COMMAND x\n", encoding="utf-8")
+    visited = _spy_walk(monkeypatch, tmp_path)
+    found = scan_macro_globs(str(tmp_path), ignore_patterns=[".worktrees/*"])
+    assert {p.name for p in found} == {"real.mac"}
+    assert "." in visited, "scan must walk with os.walk so it can prune"
+    assert not any(v.startswith(".worktrees/") for v in visited), visited
+
+
+def test_scan_macro_globs_root_level_file_with_double_star(tmp_path):
+    """'**' matches zero folders: '**/*.mac' still finds a root-level file."""
+    (tmp_path / "a.mac").write_text("x\n", encoding="utf-8")
+    assert [p.name for p in scan_macro_globs(str(tmp_path), patterns=["**/*.mac"])] == ["a.mac"]
