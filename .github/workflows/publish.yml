@@ -1,0 +1,90 @@
+# Publishes the extension to the VS Code Marketplace using Trusted Publishing
+# (GitHub OIDC), so no Marketplace personal access token is stored anywhere.
+#
+# One-time setup (Marketplace side), on https://marketplace.visualstudio.com/manage
+# as a savvyanalyst Owner: Trusted Publishing -> Create, with
+#   Repository owner: bthornton191
+#   Repository:       adams_vscode
+#   Workflow:         publish.yml
+#   Environment:      marketplace
+#
+# Open VSX has no trusted publishing; that step runs only when the OVSX_PAT
+# repository secret is set.
+
+name: Publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      pre_release:
+        description: "Publish as a pre-release"
+        type: boolean
+        default: false
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # bundle-lsp and vscode:prepublish use cmd.exe syntax.
+    runs-on: windows-latest
+    environment: marketplace
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # @vscode/vsce 4.x is the first line with --oidc; the devDependency is 3.9.x.
+      VSCE: npx --yes @vscode/vsce@4.1.1
+      PRE_RELEASE_FLAG: ${{ (github.event_name == 'release' && github.event.release.prerelease || inputs.pre_release) && '--pre-release' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check release tag matches package.json version
+        if: github.event_name == 'release'
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$version" != "$tag" ]; then
+            echo "::error::Release tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+
+      - name: Package
+        # vscode:prepublish runs `npm ci && npm run bundle-lsp`.
+        shell: bash
+        run: $VSCE package $PRE_RELEASE_FLAG -o adams_vscode.vsix
+
+      - name: Publish to VS Code Marketplace
+        shell: bash
+        run: $VSCE publish --oidc $PRE_RELEASE_FLAG --packagePath adams_vscode.vsix
+
+      - name: Publish to Open VSX
+        shell: bash
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then
+            echo "OVSX_PAT not set; skipping Open VSX."
+            exit 0
+          fi
+          npx --yes ovsx@1.4.0 publish adams_vscode.vsix $PRE_RELEASE_FLAG --pat "$OVSX_PAT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adams_vscode-vsix
+          path: adams_vscode.vsix
