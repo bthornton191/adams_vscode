@@ -29,6 +29,8 @@ concurrency:
 
 jobs:
   publish:
+    # Manual runs only from master or a tag, so a feature branch can't be published.
+    if: github.event_name == 'release' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
     # bundle-lsp and vscode:prepublish use cmd.exe syntax.
     runs-on: windows-latest
     environment: marketplace
@@ -82,9 +84,11 @@ jobs:
             echo "OVSX_PAT not set; skipping Open VSX."
             exit 0
           fi
-          npx --yes ovsx@1.4.0 publish adams_vscode.vsix $PRE_RELEASE_FLAG --pat "$OVSX_PAT"
+          # ovsx reads OVSX_PAT from the environment; keep it off the command line.
+          npx --yes ovsx@1.4.0 publish adams_vscode.vsix $PRE_RELEASE_FLAG
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: adams_vscode-vsix
           path: adams_vscode.vsix
