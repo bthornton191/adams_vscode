@@ -923,6 +923,8 @@ def _matches_scan(path: str, patterns, ignore_patterns) -> bool:
 
     Uses the scanner's pathlib-style matching (``**/*.mac`` matches root-level
     files) and respects the ignore settings and folder pruning the same way.
+    Like ``scan_macro_files``, each workspace root is judged on its own: an
+    ignore hit under one (outer) root doesn't hide a file a nested root picks up.
     """
     ign = [p.replace("\\", "/") for p in (ignore_patterns or []) if p]
     for root in _workspace_roots:
@@ -934,9 +936,9 @@ def _matches_scan(path: str, patterns, ignore_patterns) -> bool:
             continue
         parts = rel.split("/")[:-1]
         if any(is_pruned_dir(d, "/".join(parts[:i + 1]), ign) for i, d in enumerate(parts)):
-            return False
+            continue
         if any(fnmatch.fnmatch(rel, p) for p in ign):
-            return False
+            continue
         return True
     return False
 

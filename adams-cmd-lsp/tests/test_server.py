@@ -5116,3 +5116,16 @@ def test_watched_changed_event_refreshes_ude(tmp_path, monkeypatch, scan_state):
     srv.did_change_watched_files(_watched((cmd, types.FileChangeType.Changed)))
     assert srv._ude_registry.lookup(".lib.w_new") is not None
     assert srv._ude_registry.lookup(".lib.w_old") is None
+
+
+def test_matches_scan_nested_roots_tries_every_root(tmp_path, monkeypatch):
+    """With nested workspace roots, an ignore hit under one root must not hide a file
+    another root legitimately scans (scan_macro_files works per root)."""
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    f = sub / "n.mac"
+    f.write_text("!USER_ENTERED_COMMAND cdm nested\n", encoding="utf-8")
+    monkeypatch.setattr(srv, "_workspace_roots", [str(tmp_path), str(sub)])
+    assert srv._matches_scan(str(f), ["**/*.mac"], ["sub/*"]) is True
+    monkeypatch.setattr(srv, "_workspace_roots", [str(tmp_path)])
+    assert srv._matches_scan(str(f), ["**/*.mac"], ["sub/*"]) is False
