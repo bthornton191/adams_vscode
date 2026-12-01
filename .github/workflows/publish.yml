@@ -1,15 +1,12 @@
-# Publishes the extension to the VS Code Marketplace using Trusted Publishing
-# (GitHub OIDC), so no Marketplace personal access token is stored anywhere.
+# Publishes the extension to the VS Code Marketplace and Open VSX using
+# Trusted Publishing (GitHub OIDC), so no personal access token is stored.
 #
-# One-time setup (Marketplace side), on https://marketplace.visualstudio.com/manage
-# as a savvyanalyst Owner: Trusted Publishing -> Create, with
-#   Repository owner: bthornton191
-#   Repository:       adams_vscode
-#   Workflow:         publish.yml
-#   Environment:      marketplace
-#
-# Open VSX has no trusted publishing; that step runs only when the OVSX_PAT
-# repository secret is set.
+# One-time setup, both keyed to repo bthornton191/adams_vscode, workflow
+# publish.yml, environment marketplace:
+#   - Marketplace: https://marketplace.visualstudio.com/manage as a savvyanalyst
+#     Owner -> Trusted Publishing -> Create.
+#   - Open VSX: https://open-vsx.org -> Settings -> Trusted Publishers, namespace
+#     savvyanalyst, extension msc-adams, publisher GitHub.
 
 name: Publish
 
@@ -73,19 +70,16 @@ jobs:
 
       - name: Publish to VS Code Marketplace
         shell: bash
-        run: $VSCE publish --oidc $PRE_RELEASE_FLAG --packagePath adams_vscode.vsix
+        # --skip-duplicate makes a re-run safe after a later step fails.
+        run: $VSCE publish --oidc $PRE_RELEASE_FLAG --skip-duplicate --packagePath adams_vscode.vsix
 
       - name: Publish to Open VSX
         shell: bash
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
-        run: |
-          if [ -z "$OVSX_PAT" ]; then
-            echo "OVSX_PAT not set; skipping Open VSX."
-            exit 0
-          fi
-          # ovsx reads OVSX_PAT from the environment; keep it off the command line.
-          npx --yes ovsx@1.4.0 publish adams_vscode.vsix $PRE_RELEASE_FLAG
+        # --trusted-publishing fails the step if no OIDC token can be obtained,
+        # rather than falling back to a stored token. Pre-release status comes
+        # from the VSIX manifest (vsce package --pre-release); ovsx ignores the
+        # flag for a prepackaged VSIX.
+        run: npx --yes ovsx@1.4.0 publish adams_vscode.vsix --trusted-publishing --skip-duplicate
 
       - uses: actions/upload-artifact@v4
         if: always()
