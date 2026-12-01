@@ -8,10 +8,13 @@ Start via:
 """
 
 import argparse
+import asyncio
+import concurrent.futures
 import fnmatch
 import logging
 import os
 import re
+import threading
 from pathlib import Path
 from urllib.parse import urlparse, unquote, quote
 
@@ -26,7 +29,8 @@ from .symbols import SymbolTable, build_symbol_table, _extract_eval_object_names
 from .object_index import ObjectIndex, index_file_objects, _resolve_command_keys
 from .macros import (
     scan_macro_files, parse_macro_file, MacroRegistry, MacroDefinition, MacroParameter,
-    DEFAULT_MACRO_PATTERNS, DEFAULT_IGNORE_DIRS, extract_macros_from_statements,
+    DEFAULT_MACRO_PATTERNS, extract_macros_from_statements,
+    is_pruned_dir, glob_match,
     _USER_ENTERED_COMMAND_RE, _COMMENT_PARAM_RE, _END_OF_PARAMETERS,
     resolve_macro_argument_name, _extract_params_from_text,
 )
@@ -89,6 +93,25 @@ _ude_ignore_patterns: list = []
 _macro_show_hint: bool = True
 _workspace_roots: list = []
 _index_cmd_extensions = {".cmd", ".mac"}
+
+# Workspace scanning (reference index + macro/UDE registries) runs on a daemon
+# thread so requests are answered while a large workspace is still being
+# walked. main() turns this on; library/test use scans inline (deterministic).
+# Scan results are built into fresh objects off-thread and installed on the
+# server's event-loop thread (see _run_on_main), so handlers never iterate a
+# registry/index that is being mutated.
+_background_scans = False
+_main_loop = None                    # pygls event loop, captured in on_initialized
+_scan_lock = threading.Lock()        # serializes workspace scans
+_scan_threads: list = []             # live/finished scan threads (for joining)
+# Paths changed (didOpen/didSave/didChangeWatchedFiles) while a scan is in
+# flight: norm-path -> path. None when no scan is running. Handlers update the
+# LIVE objects meanwhile; at swap time these paths are re-synced in the fresh
+# objects from disk (dropped if deleted) so the scan never resurrects a deleted
+# file or keeps a stale read. _scan_generation counts scans (diagnostics/tests).
+_scan_dirty = None
+_scan_dirty_lock = threading.Lock()
+_scan_generation = 0
 
 # ---------------------------------------------------------------------------
 # $variable navigation helpers
@@ -672,6 +695,7 @@ def _validate_document(uri, text):
 @server.feature(types.TEXT_DOCUMENT_DID_OPEN)
 def did_open(params: types.DidOpenTextDocumentParams):
     doc = params.text_document
+    _mark_scan_dirty(_uri_to_path(doc.uri))
     _validate_document(doc.uri, doc.text)
     _index_document(doc.uri, doc.text)
     _update_doc_cache(doc.uri, doc.text)
@@ -703,10 +727,20 @@ def did_close(params: types.DidCloseTextDocumentParams):
         types.PublishDiagnosticsParams(uri=params.text_document.uri, diagnostics=[])
     )
     _doc_cache.pop(params.text_document.uri, None)
+    # A file deleted while open kept its entries ("open buffer wins"); once the
+    # buffer closes, drop them so no ghost survives (or is carried over by a
+    # later scan). Mark it dirty so an in-flight scan's swap drops it too.
+    path = _uri_to_path(params.text_document.uri)
+    if path and not os.path.exists(path):
+        _mark_scan_dirty(path)
+        _forget_file(path)
+        for uri, doc in _open_documents():
+            _validate_document(uri, doc.source)
 
 
 @server.feature(types.TEXT_DOCUMENT_DID_SAVE)
 def did_save(params: types.DidSaveTextDocumentParams):
+    _mark_scan_dirty(_uri_to_path(params.text_document.uri))
     doc = server.workspace.get_text_document(params.text_document.uri)
     _validate_document(params.text_document.uri, doc.source)
     _index_document(params.text_document.uri, doc.source)
@@ -748,23 +782,93 @@ def _path_to_uri(path: str) -> str:
 def _collect_cmd_files(roots):
     """Walk *roots* and return all .cmd / .mac file paths.
 
-    Skips directories in DEFAULT_IGNORE_DIRS (same set used by the macro
+    Skips directories in macros.DEFAULT_IGNORE_DIRS (same set used by the macro
     scanner) so version-control folders, build artefacts, etc. are excluded.
+    Also honours the user's ``--macro-ignore-paths`` / ``--ude-ignore-paths``
+    globs (relative to each root), consistently with the macro/UDE scanners,
+    which fnmatch each file's relative path:
+
+    * a directory is pruned during the walk (never descended into) when a
+      pattern ending in ``*`` from either list matches its contents form
+      ``"<rel>/"`` (e.g. ``.worktrees/*``, ``gen/**``). Only trailing-``*``
+      patterns prune: for those, matching ``"<rel>/"`` implies matching every
+      ``"<rel>/<anything>"`` (fnmatch's ``*`` also matches ``/``), so pruning
+      never drops a file the scanners would keep. Either list prunes folders,
+      so a folder pattern in one setting hides the whole folder (``.cmd`` and
+      ``.mac``) from Go to Definition / Find All References;
+    * a file is skipped when it matches its own list only: macro patterns
+      drop ``.mac`` files, UDE patterns drop ``.cmd`` files.
     """
+    dir_ign, file_ign = _index_ignore_lists()
+
     results = []
     for root in roots:
         root_path = Path(root)
         if not root_path.is_dir():
             continue
         for dirpath, dirnames, filenames in os.walk(root_path):
+            rel_dir = os.path.relpath(dirpath, root_path).replace("\\", "/")
+            rel_dir = "" if rel_dir == "." else rel_dir + "/"
             # Prune ignored directories in-place so os.walk doesn't recurse
-            dirnames[:] = [
-                d for d in dirnames if d not in DEFAULT_IGNORE_DIRS
-            ]
+            dirnames[:] = [d for d in dirnames if not is_pruned_dir(d, rel_dir + d, dir_ign)]
             for fname in filenames:
-                if Path(fname).suffix.lower() in _index_cmd_extensions:
-                    results.append(Path(dirpath) / fname)
+                if _index_skips_file(rel_dir + fname, file_ign):
+                    continue
+                results.append(Path(dirpath) / fname)
     return results
+
+
+def _index_ignore_lists():
+    """(folder-prune patterns, per-extension file patterns) for the reference index,
+    with backslashes normalised; is_pruned_dir only prunes the trailing-* ones."""
+    def _norm(pats):
+        return [p.replace("\\", "/") for p in (pats or []) if p]
+
+    macro_ign = _norm(_macro_ignore_patterns)
+    ude_ign = _norm(_ude_ignore_patterns)
+    return macro_ign + ude_ign, {".mac": macro_ign, ".cmd": ude_ign}
+
+
+def _index_skips_file(rel, file_ign) -> bool:
+    """True if the reference index leaves out the root-relative file *rel* (wrong
+    extension, or matched by its own type's ignore list); folders are judged apart."""
+    ext = os.path.splitext(rel)[1].lower()
+    if ext not in _index_cmd_extensions:
+        return True
+    pats = file_ign.get(ext, ())
+    return bool(pats) and any(fnmatch.fnmatch(rel, p) for p in pats)
+
+
+def _under_any_root(path, roots) -> bool:
+    """True if *path* lies inside one of *roots* (the walk's reach)."""
+    for root in roots:
+        try:
+            Path(path).relative_to(root)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def _index_includes(path, roots) -> bool:
+    """True if :func:`_collect_cmd_files` over *roots* would pick up *path*.
+
+    Used to re-sync files changed mid-walk without sneaking ignored ones back
+    in. Like the walk, a file counts if any root that contains it keeps it.
+    """
+    dir_ign, file_ign = _index_ignore_lists()
+    for root in roots:
+        try:
+            rel = Path(path).relative_to(root).as_posix()
+        except ValueError:
+            continue
+        parts = rel.split("/")[:-1]
+        if any(is_pruned_dir(d, "/".join(parts[:i + 1]), dir_ign) for i, d in enumerate(parts)):
+            continue
+        if _index_skips_file(rel, file_ign):
+            continue
+        return True
+    return False
 
 
 def _index_document(uri: str, text: str) -> None:
@@ -857,6 +961,31 @@ def _get_command_key_at_position(text: str, line: int, uri: str):
     return None
 
 
+def _matches_scan(path: str, patterns, ignore_patterns) -> bool:
+    """True if *path* is a file the workspace scan with *patterns* would pick up.
+
+    Uses the scanner's pathlib-style matching (``**/*.mac`` matches root-level
+    files) and respects the ignore settings and folder pruning the same way.
+    Like ``scan_macro_files``, each workspace root is judged on its own: an
+    ignore hit under one (outer) root doesn't hide a file a nested root picks up.
+    """
+    ign = [p.replace("\\", "/") for p in (ignore_patterns or []) if p]
+    for root in _workspace_roots:
+        try:
+            rel = Path(path).relative_to(root).as_posix()
+        except (ValueError, Exception):  # noqa: BLE001
+            continue
+        if not any(glob_match(rel, pat) for pat in patterns):
+            continue
+        parts = rel.split("/")[:-1]
+        if any(is_pruned_dir(d, "/".join(parts[:i + 1]), ign) for i, d in enumerate(parts)):
+            continue
+        if any(fnmatch.fnmatch(rel, p) for p in ign):
+            continue
+        return True
+    return False
+
+
 def _refresh_macro_file(uri: str, text: str) -> bool:
     """Re-parse *uri* and update _macro_registry if it matches a macro pattern.
 
@@ -876,15 +1005,7 @@ def _refresh_macro_file(uri: str, text: str) -> bool:
     # against the full glob pattern (e.g. "macros/*" must NOT match a file
     # outside the macros/ directory). Fall back to filename-only matching for
     # patterns whose last component is not the bare wildcard "*".
-    matched = False
-    for root in _workspace_roots:
-        try:
-            rel = Path(path).relative_to(root).as_posix()
-            if any(fnmatch.fnmatch(rel, pat) for pat in _macro_patterns):
-                matched = True
-                break
-        except (ValueError, Exception):  # noqa: BLE001
-            continue
+    matched = _matches_scan(path, _macro_patterns, _macro_ignore_patterns)
     if not matched and not _workspace_roots:
         # No workspace roots yet (e.g. first save before INITIALIZED) — fall
         # back to filename matching, but only for patterns whose last segment
@@ -920,15 +1041,7 @@ def _refresh_ude_file(uri: str, text: str) -> bool:
     if not path:
         return False
 
-    matched = False
-    for root in _workspace_roots:
-        try:
-            rel = Path(path).relative_to(root).as_posix()
-            if any(fnmatch.fnmatch(rel, pat) for pat in _ude_patterns):
-                matched = True
-                break
-        except (ValueError, Exception):  # noqa: BLE001
-            continue
+    matched = _matches_scan(path, _ude_patterns, _ude_ignore_patterns)
     if not matched and not _workspace_roots:
         filename = Path(path).name
         for pat in _ude_patterns:
@@ -971,7 +1084,7 @@ def _refresh_object_index_for_file(uri: str, text: str) -> None:
 
 def main():
     """Entry point for the adams-cmd-lsp LSP server."""
-    global _schema, _macro_registry, _macro_patterns, _macro_ignore_patterns, _scan_workspace_macros, _macro_show_hint, _workspace_roots, _macro_index, _object_index, _doc_cache, _ude_registry, _ude_patterns, _ude_ignore_patterns  # noqa: PLW0603
+    global _schema, _macro_registry, _macro_patterns, _macro_ignore_patterns, _scan_workspace_macros, _macro_show_hint, _workspace_roots, _macro_index, _object_index, _doc_cache, _ude_registry, _ude_patterns, _ude_ignore_patterns, _background_scans  # noqa: PLW0603
 
     parser = argparse.ArgumentParser(
         prog="adams-cmd-lsp",
@@ -1051,6 +1164,7 @@ def main():
     _macro_show_hint = args.show_macro_hint
     _ude_patterns = args.ude_paths if args.ude_paths else DEFAULT_UDE_PATTERNS
     _ude_ignore_patterns = args.ude_ignore_paths or []
+    _background_scans = True  # never block requests on the startup workspace scan
 
     # Build initial registry and index — always created so did_save can
     # refresh them later. Workspace folders are merged after client connects.
@@ -2350,15 +2464,11 @@ def did_change_configuration(params: types.DidChangeConfigurationParams):
         or _macro_ignore_patterns != old_ignore
     )
     if scan_changed and _macro_registry is not None and _workspace_roots:
-        try:
-            scan_macro_files(
-                _workspace_roots,
-                patterns=_macro_patterns,
-                ignore_patterns=_macro_ignore_patterns or None,
-                registry=_macro_registry,
-            )
-        except Exception:  # noqa: BLE001
-            pass
+        # Serialized with any running scan; re-lints open documents when done.
+        # When scanning was off until now, startup skipped the UDE scan too.
+        _start_workspace_scan(
+            list(_workspace_roots), build_index=False, scan_udes=not old_scan, log_results=False
+        )
 
     # Re-lint all open documents so diagnostics reflect the updated settings
     if server.workspace:
@@ -2369,31 +2479,48 @@ def did_change_configuration(params: types.DidChangeConfigurationParams):
 @server.feature(types.WORKSPACE_DID_CHANGE_WATCHED_FILES)
 def did_change_watched_files(params: types.DidChangeWatchedFilesParams):
     """Update the macro registry and object index when watched files change."""
+    for event in params.changes:
+        _mark_scan_dirty(_uri_to_path(event.uri))
     if _macro_registry is None:
         return
 
     changed = False
+    open_docs = _open_documents_by_path()
     for event in params.changes:
         path = _uri_to_path(event.uri)
         if not path:
             continue
         if event.type == types.FileChangeType.Deleted:
-            _macro_registry.unregister_by_file(path)
-            _object_index.remove_file(path)
+            if _norm_path(path) in open_docs:
+                # Open buffer wins: the user is still editing it (same rule as the swap).
+                changed = True
+                continue
+            # Macros, UDEs and both indexes, matching keys across separator styles.
+            _forget_file(path)
             changed = True
         else:
-            # Created or Changed — remove any stale entry then re-parse.
-            _macro_registry.unregister_by_file(path)
+            # Created or Changed — re-parse through the same pattern/ignore rules
+            # as did_save and the scan; unregister when the file no longer counts.
             _object_index.remove_file(path)
             changed = True
             try:
                 text = Path(path).read_text(encoding="utf-8", errors="replace")
             except OSError:
+                _macro_registry.unregister_by_file(path)
                 continue
-            macro_def = parse_macro_file(text, source_file=path)
-            if macro_def is not None:
-                _macro_registry.register(macro_def)
-                _macro_registry._record_mtime(path)
+            uri = _path_to_uri(path)
+            try:
+                if _refresh_macro_file(uri, text):
+                    _macro_registry._record_mtime(path)
+                else:
+                    _macro_registry.unregister_by_file(path)
+                if _ude_registry is not None and not _refresh_ude_file(uri, text):
+                    try:
+                        _ude_registry.unregister_by_file(str(Path(path).resolve()))
+                    except OSError:
+                        pass
+            except Exception:  # noqa: BLE001
+                pass
             # Also refresh the object index for this file
             if _schema is not None:
                 try:
@@ -2411,8 +2538,17 @@ def did_change_watched_files(params: types.DidChangeWatchedFilesParams):
 
 @server.feature(types.INITIALIZED)
 def on_initialized(params: types.InitializedParams):
-    """Scan workspace folders for macro files and build the reference index."""
-    global _macro_registry, _ude_registry, _workspace_roots  # noqa: PLW0603
+    """Scan workspace folders for macro files and build the reference index.
+
+    The scan runs on a background thread when ``_background_scans`` is set (the
+    real server), so this handler returns immediately and requests are served
+    meanwhile; results are swapped in and open documents re-linted when done.
+    """
+    global _workspace_roots, _main_loop  # noqa: PLW0603
+    try:
+        _main_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        pass  # no loop (unit tests): results are installed inline
     workspace = server.workspace
     if not workspace:
         return
@@ -2431,44 +2567,258 @@ def on_initialized(params: types.InitializedParams):
         return
     # Always build the reference index — it is needed for find-references even
     # when macro scanning is disabled for linting purposes.
-    _build_index_for_workspace(workspace_paths)
-    if not _scan_workspace_macros:
-        return
-    if _macro_registry is None:
-        return
-    # Merge workspace-discovered macros into the existing registry (incremental)
+    _start_workspace_scan(workspace_paths)
+
+
+# ---------------------------------------------------------------------------
+# Workspace scan orchestration (background thread, serialized, swap-in results)
+# ---------------------------------------------------------------------------
+
+def _run_on_main(fn):
+    """Run *fn* on the server's event-loop thread and return its result.
+
+    Called from scan threads to install results, log and publish diagnostics
+    on the thread that runs every handler, so no handler ever observes a
+    half-installed registry and stdout writes are never interleaved. Runs *fn*
+    inline only when no loop was captured (library/test use) or when already
+    on the loop thread. If the loop is closed or stops (server shutting down)
+    *fn* is dropped and None is returned.
+    """
+    loop = _main_loop
+    if loop is None:
+        return fn()
+    if loop.is_closed() or not loop.is_running():
+        return None
     try:
-        scan_macro_files(
-            workspace_paths,
-            patterns=_macro_patterns,
-            ignore_patterns=_macro_ignore_patterns or None,
-            registry=_macro_registry,
+        if asyncio.get_running_loop() is loop:
+            return fn()
+    except RuntimeError:
+        pass
+    fut = concurrent.futures.Future()
+
+    def _call():
+        if not fut.set_running_or_notify_cancel():
+            return
+        try:
+            fut.set_result(fn())
+        except BaseException as exc:  # noqa: BLE001
+            fut.set_exception(exc)
+
+    try:
+        loop.call_soon_threadsafe(_call)
+    except RuntimeError:  # loop closed between the check and the call
+        return None
+    while True:
+        try:
+            return fut.result(timeout=0.5)
+        except concurrent.futures.TimeoutError:
+            if loop.is_closed() or not loop.is_running():
+                if fut.cancel():
+                    return None
+
+
+def _log(message_type, message):
+    _run_on_main(lambda: server.window_log_message(
+        types.LogMessageParams(type=message_type, message=message)
+    ))
+
+
+def _start_workspace_scan(workspace_paths, build_index=True, scan_macros=True,
+                          scan_udes=True, log_results=True):
+    """Scan *workspace_paths*: reference index, then macro and UDE registries.
+
+    Scans are serialized by ``_scan_lock`` (a rescan waits for a running one).
+    With ``_background_scans`` the work runs on a daemon thread and this
+    returns at once; use :func:`wait_for_workspace_scan` to join it.
+    """
+    paths = list(workspace_paths)
+
+    def _job():
+        global _scan_dirty, _scan_generation  # noqa: PLW0603
+        with _scan_lock:
+            with _scan_dirty_lock:
+                _scan_dirty = {}
+                _scan_generation += 1
+            try:
+                _run_workspace_scan(paths, build_index, scan_macros, scan_udes, log_results)
+            except Exception as exc:  # noqa: BLE001 — never let a scan kill the server
+                try:
+                    _log(types.MessageType.Warning, f"Adams workspace scan failed: {exc}")
+                except Exception:  # noqa: BLE001
+                    pass
+            finally:
+                with _scan_dirty_lock:
+                    _scan_dirty = None
+
+    if not _background_scans:
+        _job()
+        return
+    _scan_threads[:] = [t for t in _scan_threads if t.is_alive()]
+    t = threading.Thread(target=_job, name="adams-workspace-scan", daemon=True)
+    _scan_threads.append(t)
+    t.start()
+
+
+def wait_for_workspace_scan(timeout=None) -> bool:
+    """Join pending background workspace scans; True if none is still running."""
+    for t in list(_scan_threads):
+        t.join(timeout)
+    return not any(t.is_alive() for t in _scan_threads)
+
+
+def _open_documents():
+    try:
+        workspace = getattr(server, "workspace", None)
+    except RuntimeError:  # pygls: not initialized yet
+        return []
+    docs = getattr(workspace, "text_documents", None) if workspace else None
+    return list(docs.items()) if docs else []
+
+
+def _forget_file(path):
+    """Remove every registry/index entry contributed by *path* (keys normalised)."""
+    norm = _norm_path(path)
+    if _macro_registry is not None:
+        _macro_registry.unregister_by_file(path)
+    if _ude_registry is not None:
+        try:
+            _ude_registry.unregister_by_file(str(Path(path).resolve()))
+        except OSError:
+            pass
+        _ude_registry.unregister_by_file(path)
+    for key in [k for k in _macro_index.all_files() if _norm_path(k) == norm]:
+        _macro_index.remove_file(key)
+    obj_keys = set(_object_index._defs_by_file) | set(_object_index._refs_by_file)
+    for key in [k for k in obj_keys if _norm_path(k) == norm]:
+        _object_index.remove_file(key)
+
+
+def _open_documents_by_path():
+    """Open buffers keyed by normalised filesystem path -> text."""
+    out = {}
+    for uri, doc in _open_documents():
+        p = _uri_to_path(uri)
+        if p:
+            out[_norm_path(p)] = doc.source
+    return out
+
+
+def _mark_scan_dirty(path):
+    """Record *path* as changed while a scan is in flight (no-op otherwise)."""
+    if not path:
+        return
+    with _scan_dirty_lock:
+        if _scan_dirty is not None:
+            _scan_dirty[_norm_path(path)] = path
+
+
+def _scan_dirty_paths():
+    with _scan_dirty_lock:
+        return list(_scan_dirty.values()) if _scan_dirty else []
+
+
+def _norm_path(path):
+    return os.path.normcase(os.path.normpath(os.path.abspath(path)))
+
+
+def _run_workspace_scan(workspace_paths, build_index, scan_macros, scan_udes, log_results):
+    """Body of a workspace scan (runs on the scan thread when backgrounded).
+
+    The macro/UDE registries are scanned and installed first (cheap, and an
+    empty registry means false E001s on every macro call), then the reference
+    index is built and swapped in as a second step.
+    """
+    if scan_macros and _scan_workspace_macros and _macro_registry is not None:
+        _scan_registries(workspace_paths, scan_udes, log_results)
+    if build_index:
+        _build_index_for_workspace(workspace_paths)
+
+
+def _scan_registries(workspace_paths, scan_udes, log_results):
+    macro_patterns = list(_macro_patterns)
+    macro_ignore = list(_macro_ignore_patterns) or None
+    ude_patterns = list(_ude_patterns)
+    ude_ignore = list(_ude_ignore_patterns) or None
+    schema = _schema
+    try:
+        new_macros = scan_macro_files(
+            workspace_paths, patterns=macro_patterns, ignore_patterns=macro_ignore
         )
     except Exception as exc:  # noqa: BLE001
-        server.window_log_message(
-            types.LogMessageParams(
-                type=types.MessageType.Warning,
-                message=f"Adams macro scan failed: {exc}",
-            )
-        )
+        _log(types.MessageType.Warning, f"Adams macro scan failed: {exc}")
         return
-    # Scan for UDE definitions in parallel with macro scanning
-    if _ude_registry is not None and _schema is not None:
+    new_udes = None
+    if scan_udes and _ude_registry is not None and schema is not None:
         try:
-            scan_ude_files(
-                workspace_paths,
-                _schema,
-                patterns=_ude_patterns,
-                ignore_patterns=_ude_ignore_patterns or None,
-                registry=_ude_registry,
+            new_udes = scan_ude_files(
+                workspace_paths, schema, patterns=ude_patterns, ignore_patterns=ude_ignore
             )
         except Exception as exc:  # noqa: BLE001
-            server.window_log_message(
-                types.LogMessageParams(
-                    type=types.MessageType.Warning,
-                    message=f"Adams UDE scan failed: {exc}",
-                )
-            )
+            _log(types.MessageType.Warning, f"Adams UDE scan failed: {exc}")
+    _run_on_main(lambda: _install_scan_results(new_macros, new_udes, log_results))
+
+
+def _install_scan_results(new_macros, new_udes, log_results):
+    """Swap freshly scanned registries in (on the loop thread) and re-lint.
+
+    Entries already in the live registries for commands/definitions the scan did
+    not find (registered by didOpen/didSave meanwhile, or from other sources)
+    are carried over; open documents are then re-applied so buffers win over
+    disk, and every open document is re-validated so diagnostics produced
+    against the incomplete registry (false E001s) are corrected.
+    """
+    global _macro_registry, _ude_registry  # noqa: PLW0603
+    dirty = _scan_dirty_paths()
+    live = _macro_registry
+    if live is not None:
+        for key, macro_def in list(live.items()):
+            if not new_macros.has_command(key):
+                new_macros.register(macro_def)
+    _macro_registry = new_macros
+    if new_udes is not None:
+        live_udes = _ude_registry
+        if live_udes is not None:
+            for key, ude_def in list(live_udes.items()):
+                if key not in new_udes._definitions:
+                    new_udes.register(ude_def)
+        _ude_registry = new_udes
+    # Files changed/deleted while the scan ran: re-sync them (open buffer, else
+    # disk; dropped if deleted, ignored, or no longer matching the patterns).
+    open_by_path = _open_documents_by_path()
+    for path in dirty:
+        text = open_by_path.get(_norm_path(path))
+        if text is None and os.path.isfile(path):
+            try:
+                text = Path(path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = None
+        uri = _path_to_uri(path)
+        try:
+            if text is None or not _refresh_macro_file(uri, text):
+                _macro_registry.unregister_by_file(path)
+        except Exception:  # noqa: BLE001
+            pass
+        if new_udes is not None and _ude_registry is not None:
+            try:
+                if text is None or not _refresh_ude_file(uri, text):
+                    _ude_registry.unregister_by_file(str(Path(path).resolve()))
+            except Exception:  # noqa: BLE001
+                pass
+    open_docs = _open_documents()
+    for uri, doc in open_docs:
+        try:
+            _refresh_macro_file(uri, doc.source)
+            if new_udes is not None:
+                _refresh_ude_file(uri, doc.source)
+        except Exception:  # noqa: BLE001
+            pass
+    if log_results:
+        _log_scan_results()
+    for uri, doc in open_docs:
+        _validate_document(uri, doc.source)
+
+
+def _log_scan_results():
     # Log all discovered macros to the VS Code output panel
     count = len(_macro_registry)
     if count == 0:
@@ -2517,47 +2867,85 @@ def _build_index_for_workspace(workspace_paths):
 
     Populates both _macro_index (macro invocations for Find References) and
     _object_index (Adams object definitions/references for Go to Definition
-    and Find All References on Adams objects).
+    and Find All References on Adams objects). Both are built into fresh
+    objects (safe to run off the loop thread) and swapped in on the loop
+    thread; entries the live indexes hold for files the walk did not cover
+    (e.g. documents opened outside the workspace) are carried over.
     """
-    if _schema is None:
+    schema = _schema
+    if schema is None:
         return
     if not workspace_paths:
         return
     all_files = _collect_cmd_files(workspace_paths)
+    new_macro_index = MacroIndex()
+    new_object_index = ObjectIndex()
     indexed = 0
     for abs_path in all_files:
         path_str = str(abs_path)
-        needs_macro = _macro_index.needs_refresh(path_str)
-        needs_obj = _object_index.needs_refresh(path_str)
-        if not needs_macro and not needs_obj:
-            continue
         try:
             text = abs_path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if needs_macro:
-            try:
-                refs = index_file_text(text, _schema, source_file=path_str)
-                _macro_index.update_file(path_str, refs)
-                _macro_index.record_mtime(path_str)
-            except Exception:  # noqa: BLE001
-                pass
-        if needs_obj:
-            try:
-                defs, obj_refs = index_file_objects(text, _schema, source_file=path_str)
-                _object_index.update_file(path_str, defs, obj_refs)
-                _object_index.record_mtime(path_str)
-            except Exception:  # noqa: BLE001
-                pass
+        try:
+            refs = index_file_text(text, schema, source_file=path_str)
+            new_macro_index.update_file(path_str, refs)
+            new_macro_index.record_mtime(path_str)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            defs, obj_refs = index_file_objects(text, schema, source_file=path_str)
+            new_object_index.update_file(path_str, defs, obj_refs)
+            new_object_index.record_mtime(path_str)
+        except Exception:  # noqa: BLE001
+            pass
         indexed += 1
-    if indexed:
-        server.window_log_message(
-            types.LogMessageParams(
-                type=types.MessageType.Info,
-                message=(
-                    f"Adams reference index built: {indexed} file(s) indexed, "
-                    f"{_macro_index.total_references()} macro invocation(s) found, "
-                    f"{_object_index.total_definitions()} object definition(s) indexed."
-                ),
+
+    def _swap():
+        global _macro_index, _object_index  # noqa: PLW0603
+        new_macro_index.absorb_missing_files(_macro_index)
+        new_object_index.absorb_missing_files(_object_index)
+        _macro_index = new_macro_index
+        _object_index = new_object_index
+        # Files changed/deleted while the walk ran: re-sync from disk.
+        open_by_path = _open_documents_by_path()
+        for path in _scan_dirty_paths():
+            norm = _norm_path(path)
+            if norm in open_by_path:
+                continue  # re-indexed from the open buffer just below
+            for key in [k for k in _macro_index.all_files() if _norm_path(k) == norm]:
+                _macro_index.remove_file(key)
+            obj_keys = set(_object_index._defs_by_file) | set(_object_index._refs_by_file)
+            for key in [k for k in obj_keys if _norm_path(k) == norm]:
+                _object_index.remove_file(key)
+            if not os.path.isfile(path):
+                continue
+            if _under_any_root(path, workspace_paths) and not _index_includes(path, workspace_paths):
+                continue  # under an ignored folder / ignored pattern (outside files are kept)
+            key = str(Path(path))
+            try:
+                text = Path(path).read_text(encoding="utf-8", errors="replace")
+                _macro_index.update_file(key, index_file_text(text, schema, source_file=key))
+                _macro_index.record_mtime(key)
+                defs, obj_refs = index_file_objects(text, schema, source_file=key)
+                _object_index.update_file(key, defs, obj_refs)
+                _object_index.record_mtime(key)
+            except Exception:  # noqa: BLE001
+                pass
+        # Open buffers win over what the walk read from disk.
+        for uri, doc in _open_documents():
+            _index_document(uri, doc.source)
+            _refresh_object_index_for_file(uri, doc.source)
+        if indexed:
+            server.window_log_message(
+                types.LogMessageParams(
+                    type=types.MessageType.Info,
+                    message=(
+                        f"Adams reference index built: {indexed} file(s) indexed, "
+                        f"{_macro_index.total_references()} macro invocation(s) found, "
+                        f"{_object_index.total_definitions()} object definition(s) indexed."
+                    ),
+                )
             )
-        )
+
+    _run_on_main(_swap)

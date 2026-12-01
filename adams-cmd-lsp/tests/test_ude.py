@@ -362,3 +362,42 @@ def test_ude_instance_child_symbol_resolvable():
     assert table.has(".model.my_inst"), "Instance should be registered"
     assert table.has(".model.my_inst.damprat"), "Child param 'damprat' should be registered"
     assert table.has(".model.my_inst.height"),  "Child param 'height' should be registered"
+
+
+
+# ---------------------------------------------------------------------------
+# scan_ude_globs — ignored folders are pruned, not walked and filtered
+# ---------------------------------------------------------------------------
+
+def test_scan_ude_globs_does_not_descend_into_ignored_folder(tmp_path, monkeypatch):
+    """--ude-ignore-paths '.worktrees/*' keeps the UDE scan out of .worktrees entirely."""
+    from adams_cmd_lsp import macros as macros_mod
+    from adams_cmd_lsp.ude import scan_ude_globs
+
+    for rel in ("real.cmd", "sub/two.cmd", ".worktrees/a/src/copy.cmd", "node_modules/m.cmd"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("model create model_name = m\n", encoding="utf-8")
+    visited = []
+    real_walk = os.walk
+
+    def spy(top, *a, **k):
+        for dirpath, dirnames, filenames in real_walk(top, *a, **k):
+            visited.append(os.path.relpath(dirpath, tmp_path).replace("\\", "/"))
+            yield dirpath, dirnames, filenames
+
+    monkeypatch.setattr(macros_mod.os, "walk", spy)
+    found = scan_ude_globs(str(tmp_path), ignore_patterns=[".worktrees\\*"])
+    assert sorted(p.name for p in found) == ["real.cmd", "two.cmd"]
+    assert "sub" in visited, "scan must walk with os.walk so it can prune"
+    assert not any(v.startswith(".worktrees/") or v.startswith("node_modules") for v in visited), visited
+
+
+def test_scan_ude_globs_root_level_and_non_recursive(tmp_path):
+    """'**/*.cmd' matches a root-level file; 'sub/*.cmd' does not recurse."""
+    from adams_cmd_lsp.ude import scan_ude_globs
+
+    for rel in ("a.cmd", "sub/b.cmd", "sub/deep/c.cmd"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x\n", encoding="utf-8")
+    assert sorted(p.name for p in scan_ude_globs(str(tmp_path))) == ["a.cmd", "b.cmd", "c.cmd"]
+    assert [p.name for p in scan_ude_globs(str(tmp_path), patterns=["sub/*.cmd"])] == ["b.cmd"]

@@ -560,6 +560,187 @@ DEFAULT_IGNORE_DIRS = _DEFAULT_IGNORE_DIRS  # public alias
 # Default glob patterns for macro file discovery (relative to a workspace root)
 DEFAULT_MACRO_PATTERNS = ["**/*.mac"]
 
+# pathlib matches glob patterns case-insensitively on Windows; mirror that.
+_GLOB_FLAGS = re.IGNORECASE if os.path.normcase("A") == "a" else 0
+_GLOB_MAGIC_RE = re.compile(r"[*?\[]")
+
+
+def glob_segment_to_regex(segment: str):
+    """Compile one path *segment* of a glob pattern (``*``, ``?``, ``[...]``) to a regex.
+
+    A segment never contains a separator, so fnmatch's translation is exactly
+    pathlib's per-segment semantics (``*`` also matches a leading dot).  Matching
+    is case-insensitive on Windows, like pathlib.
+    """
+    return re.compile(fnmatch.translate(segment), _GLOB_FLAGS)
+
+
+def _glob_regexes(pattern: str):
+    """Split *pattern* into segments ('**' collapsed) and their compiled regexes."""
+    raw = pattern.replace("\\", "/") if os.sep == "\\" else pattern
+    segs: List[str] = []
+    for s in raw.split("/"):
+        if s in ("", "."):
+            continue
+        if not (s == "**" and segs and segs[-1] == "**"):
+            segs.append(s)
+    return segs, [None if s == "**" else glob_segment_to_regex(s) for s in segs]
+
+
+def _match_segments(parts, regexes) -> bool:
+    """Match path *parts* against segment *regexes* (None = '**', zero or more parts).
+
+    Same state machine as iter_glob_files: folders advance the states, and the
+    file (last part) matches when a state at the final segment accepts it (a
+    trailing '**' accepts any file, as in Python 3.13+ pathlib).
+    """
+    n = len(regexes)
+
+    def closure(states):
+        out = set()
+        for i in states:
+            out.add(i)
+            while i < n and regexes[i] is None:
+                i += 1
+                out.add(i)
+        return out
+
+    states = {0}
+    for part in parts[:-1]:
+        nxt = set()
+        for i in closure(states):
+            if i >= n:
+                continue
+            if regexes[i] is None:
+                nxt.add(i)
+            elif i < n - 1 and regexes[i].match(part):
+                nxt.add(i + 1)
+        if not nxt:
+            return False
+        states = nxt
+    fname = parts[-1]
+    return any(
+        i == n - 1 and (regexes[i] is None or regexes[i].match(fname))
+        for i in closure(states)
+    )
+
+
+def glob_match(rel_path: str, pattern: str) -> bool:
+    """True if the root-relative file path *rel_path* matches the glob *pattern*.
+
+    Same pathlib semantics as :func:`iter_glob_files` (``**`` matches zero or
+    more folders, so ``**/*.mac`` matches a root-level ``a.mac``; ``*`` matches
+    hidden names; case-insensitive on Windows). Use this, not ``fnmatch``,
+    whenever a single file must be tested against a scan pattern.
+    """
+    norm = pattern.replace("\\", "/") if os.sep == "\\" else pattern
+    if not norm or norm.endswith("/"):
+        return False
+    rel = rel_path.replace("\\", "/")
+    parts = [p for p in rel.split("/") if p not in ("", ".")]
+    if not parts:
+        return False
+    _segs, regexes = _glob_regexes(norm)
+    if not regexes:
+        return False
+    return _match_segments(parts, regexes)
+
+
+def is_pruned_dir(name: str, rel_dir: str, prune_patterns) -> bool:
+    """True if the scanners must not descend into the folder *rel_dir* (root-relative,
+    forward slashes, no trailing slash) whose last component is *name*.
+
+    A folder is pruned when *name* is in DEFAULT_IGNORE_DIRS, or when an ignore
+    pattern ending in ``*`` matches ``"<rel_dir>/"``.  Only trailing-``*`` patterns
+    prune: for those, matching ``"<rel_dir>/"`` implies matching every
+    ``"<rel_dir>/<anything>"`` (fnmatch's ``*`` also matches ``/``), so pruning
+    never drops a file the ignore post-filter would keep.  Callers pass the
+    patterns in the same form their post-filter uses.
+    """
+    if name in _DEFAULT_IGNORE_DIRS:
+        return True
+    return any(p.endswith("*") and fnmatch.fnmatch(rel_dir + "/", p) for p in prune_patterns)
+
+
+def iter_glob_files(root: str, pattern: str, prune_patterns=()) -> Iterator[Path]:
+    """Yield files under *root* matching the pathlib-style glob *pattern*, pruning as it walks.
+
+    Equivalent to ``(p for p in Path(root).glob(pattern) if p.is_file())`` but built
+    on ``os.walk`` so folders covered by :func:`is_pruned_dir` are never entered
+    (``Path.glob('**/...')`` walks everything and can only be filtered afterwards).
+    Semantics follow pathlib: ``**`` matches zero or more folders (so ``**/*.mac``
+    matches a root-level ``a.mac``), ``*`` matches hidden names, matching is
+    case-insensitive on Windows, a trailing ``**`` matches files as on Python
+    3.13+, and a leading run of literal segments (``macros/*.mac``) is resolved
+    directly so non-recursive patterns stay cheap.
+    Absolute or ``..`` patterns are delegated to ``Path.glob`` unchanged.
+    """
+    root_path = Path(root)
+    norm = pattern.replace("\\", "/") if os.sep == "\\" else pattern
+    raw = norm.split("/")
+    segs = [s for s in raw if s not in ("", ".")]
+    if norm.endswith("/"):
+        return  # a trailing separator selects folders only (pathlib), never files
+    if not segs or norm.startswith("/") or ".." in segs or Path(norm).is_absolute():
+        for p in root_path.glob(pattern):
+            if p.is_file():
+                yield p
+        return
+    # Collapse runs of '**' (equivalent to one) and resolve the literal prefix.
+    collapsed: List[str] = []
+    for s in segs:
+        if not (s == "**" and collapsed and collapsed[-1] == "**"):
+            collapsed.append(s)
+    segs = collapsed
+    prefix: List[str] = []
+    while len(segs) > 1 and not _GLOB_MAGIC_RE.search(segs[0]):
+        prefix.append(segs.pop(0))
+    start = root_path.joinpath(*prefix) if prefix else root_path
+    if not start.is_dir():
+        return
+    n = len(segs)
+    regexes = [None if s == "**" else glob_segment_to_regex(s) for s in segs]
+
+    def closure(states):
+        out = set()
+        for i in states:
+            out.add(i)
+            while i < n and segs[i] == "**":
+                i += 1
+                out.add(i)
+        return out
+
+    prefix_rel = "/".join(prefix)
+    states_by_dir = {os.path.normcase(str(start)): {0}}
+    for dirpath, dirnames, filenames in os.walk(start):
+        states = closure(states_by_dir.pop(os.path.normcase(dirpath), ()))
+        for fname in filenames:
+            for i in states:
+                if i == n - 1 and (regexes[i] is None or regexes[i].match(fname)):
+                    yield Path(dirpath) / fname
+                    break
+        rel_base = os.path.relpath(dirpath, start).replace("\\", "/")
+        rel_base = prefix_rel if rel_base == "." else (
+            (prefix_rel + "/" if prefix_rel else "") + rel_base)
+        keep = []
+        for d in dirnames:
+            nxt = set()
+            for i in states:
+                if i >= n:
+                    continue
+                if regexes[i] is None:
+                    nxt.add(i)          # '**' consumes this folder and stays active
+                elif i < n - 1 and regexes[i].match(d):
+                    nxt.add(i + 1)
+            if not nxt:
+                continue
+            rel_dir = (rel_base + "/" if rel_base else "") + d
+            if is_pruned_dir(d, rel_dir, prune_patterns):
+                continue
+            keep.append(d)
+            states_by_dir[os.path.normcase(os.path.join(dirpath, d))] = nxt
+        dirnames[:] = keep
+
 
 def scan_macro_globs(
     root: str,
@@ -587,9 +768,7 @@ def scan_macro_globs(
     results: List[Path] = []
 
     for pattern in patterns:
-        for abs_path in root_path.glob(pattern):
-            if not abs_path.is_file():
-                continue
+        for abs_path in iter_glob_files(root, pattern, prune_patterns=ignore_patterns):
             if abs_path in seen:
                 continue
 

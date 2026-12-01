@@ -2406,8 +2406,10 @@ def test_on_initialized_calls_build_index_exactly_once_scan_disabled(tmp_path, m
     monkeypatch.setattr(srv, "_macro_patterns", ["**/*.mac"])
     monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
     monkeypatch.setattr(srv, "_workspace_roots", [])
+    monkeypatch.setattr(srv, "_background_scans", True)  # as in the real server
 
     srv.on_initialized(types.InitializedParams())
+    assert srv.wait_for_workspace_scan(timeout=10)
 
     assert len(call_count) == 1, (
         f"_build_index_for_workspace should be called exactly once, got {len(call_count)}"
@@ -2434,8 +2436,10 @@ def test_on_initialized_calls_build_index_exactly_once_scan_enabled(tmp_path, mo
     monkeypatch.setattr(srv, "_macro_patterns", ["**/*.mac"])
     monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
     monkeypatch.setattr(srv, "_workspace_roots", [])
+    monkeypatch.setattr(srv, "_background_scans", True)  # as in the real server
 
     srv.on_initialized(types.InitializedParams())
+    assert srv.wait_for_workspace_scan(timeout=10)
 
     assert len(call_count) == 1, (
         f"_build_index_for_workspace should be called exactly once, got {len(call_count)}"
@@ -4281,3 +4285,924 @@ def test_find_references_variable_create_definition_site(monkeypatch):
     # Line 4 is the definition, line 7 has $model.arm1_len in the eval
     assert 4 in ref_lines, f"Expected definition line 4 in refs, got {ref_lines}"
     assert 7 in ref_lines, f"Expected reference line 7 in refs, got {ref_lines}"
+
+
+# ---------------------------------------------------------------------------
+# _collect_cmd_files — the reference-index walk honours the user ignore paths
+# ---------------------------------------------------------------------------
+
+def _make_ignore_tree(root):
+    """root/real.mac, root/sub/real.cmd, root/.worktrees/a/copy.mac, root/gen/auto.cmd"""
+    (root / "sub").mkdir()
+    (root / ".worktrees" / "a").mkdir(parents=True)
+    (root / "gen").mkdir()
+    for rel in ("real.mac", "sub/real.cmd", ".worktrees/a/copy.mac", "gen/auto.cmd"):
+        (root / rel).write_text("model create model_name = m\n", encoding="utf-8")
+
+
+def _rel_names(root, paths):
+    return sorted(p.relative_to(root).as_posix() for p in paths)
+
+
+def test_collect_cmd_files_no_ignore_patterns_unchanged(tmp_path, monkeypatch):
+    """With no user ignore patterns the walk finds every .cmd/.mac outside DEFAULT_IGNORE_DIRS."""
+    _make_ignore_tree(tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", [])
+    found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
+    assert found == [".worktrees/a/copy.mac", "gen/auto.cmd", "real.mac", "sub/real.cmd"]
+
+
+def test_collect_cmd_files_honours_macro_ignore_paths(tmp_path, monkeypatch):
+    """--macro-ignore-paths '.worktrees/*' keeps the index walk out of .worktrees."""
+    _make_ignore_tree(tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [".worktrees/*"])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", [])
+    found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
+    assert ".worktrees/a/copy.mac" not in found
+    assert "real.mac" in found and "sub/real.cmd" in found
+
+
+def test_collect_cmd_files_honours_ude_ignore_paths(tmp_path, monkeypatch):
+    """--ude-ignore-paths patterns also apply (the index covers .cmd and .mac alike)."""
+    _make_ignore_tree(tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", ["gen/**"])
+    found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
+    assert "gen/auto.cmd" not in found
+    assert ".worktrees/a/copy.mac" in found
+
+
+def test_collect_cmd_files_prunes_ignored_dirs_without_descending(tmp_path, monkeypatch):
+    """An ignored directory is pruned during the walk, not filtered afterwards.
+
+    Big ignored trees (dozens of git worktrees) otherwise cost a full walk at startup.
+    """
+    _make_ignore_tree(tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [".worktrees/*"])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", [])
+    visited = []
+    real_walk = os.walk
+
+    def spy_walk(top, *a, **k):
+        for dirpath, dirnames, filenames in real_walk(top, *a, **k):
+            visited.append(os.path.relpath(dirpath, tmp_path).replace("\\", "/"))
+            yield dirpath, dirnames, filenames
+
+    monkeypatch.setattr(srv.os, "walk", spy_walk)
+    srv._collect_cmd_files([str(tmp_path)])
+    assert not any(v == ".worktrees/a" or v.startswith(".worktrees/a/") for v in visited), visited
+
+
+def test_collect_cmd_files_file_pattern_does_not_prune_dir(tmp_path, monkeypatch):
+    """A file-only pattern ('**/*_gen.cmd') drops matching files without pruning their folder."""
+    _make_ignore_tree(tmp_path)
+    (tmp_path / "sub" / "x_gen.cmd").write_text("model create model_name = m\n", encoding="utf-8")
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", ["**/*_gen.cmd"])
+    found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
+    assert "sub/x_gen.cmd" not in found
+    assert "sub/real.cmd" in found
+
+
+def test_collect_cmd_files_bare_name_pattern_does_not_prune(tmp_path, monkeypatch):
+    """A pattern naming a folder without a trailing glob ('gen') matches no file in the
+    macro/UDE scanners (they fnmatch the file's relative path), so the index must not
+    prune that folder either."""
+    _make_ignore_tree(tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", ["gen", "gen/", "gen?", "gen[!x]"])
+    found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
+    assert "gen/auto.cmd" in found
+
+
+def test_collect_cmd_files_file_skips_are_per_extension(tmp_path, monkeypatch):
+    """File-level skips stay scoped: macro ignore patterns only drop .mac files and UDE
+    ignore patterns only drop .cmd files (a catch-all used to switch one scan off must not
+    empty the shared reference index of the other type)."""
+    _make_ignore_tree(tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", ["**.cmd"])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", ["**.mac"])
+    found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
+    assert found == [".worktrees/a/copy.mac", "gen/auto.cmd", "real.mac", "sub/real.cmd"]
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", ["**.mac"])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", ["**.cmd"])
+    assert srv._collect_cmd_files([str(tmp_path)]) == []
+
+
+def test_collect_cmd_files_backslash_pattern(tmp_path, monkeypatch):
+    """Windows-style patterns ('.worktrees\\*') prune the same as forward slashes."""
+    _make_ignore_tree(tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [".worktrees\\*"])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", [])
+    found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
+    assert ".worktrees/a/copy.mac" not in found
+
+
+# ---------------------------------------------------------------------------
+# Background workspace scan — startup must not block request handlers
+# ---------------------------------------------------------------------------
+
+def _make_scan_server(workspace_path, docs=None, logs=None):
+    """Mock server: one workspace folder, optional open documents, captured log messages."""
+    import types as python_types
+    from pathlib import Path
+    folder = python_types.SimpleNamespace(uri=Path(workspace_path).as_uri())
+    text_docs = {u: python_types.SimpleNamespace(source=t) for u, t in (docs or {}).items()}
+    ws = python_types.SimpleNamespace(folders={"workspace": folder}, text_documents=text_docs)
+    sink = logs if logs is not None else []
+    return python_types.SimpleNamespace(
+        workspace=ws, window_log_message=lambda params: sink.append(params.message)
+    )
+
+
+@pytest.fixture
+def scan_state(monkeypatch):
+    """Isolate every global the workspace scan reads or swaps."""
+    from adams_cmd_lsp.macros import MacroRegistry
+    from adams_cmd_lsp.ude import UdeRegistry
+    from adams_cmd_lsp.references import MacroIndex
+    from adams_cmd_lsp.object_index import ObjectIndex
+    monkeypatch.setattr(srv, "_schema", Schema.load())
+    monkeypatch.setattr(srv, "_macro_registry", MacroRegistry())
+    monkeypatch.setattr(srv, "_ude_registry", UdeRegistry())
+    monkeypatch.setattr(srv, "_macro_index", MacroIndex())
+    monkeypatch.setattr(srv, "_object_index", ObjectIndex())
+    monkeypatch.setattr(srv, "_scan_workspace_macros", True)
+    monkeypatch.setattr(srv, "_macro_patterns", ["**/*.mac"])
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
+    monkeypatch.setattr(srv, "_ude_patterns", ["**/*.cmd"])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", [])
+    monkeypatch.setattr(srv, "_workspace_roots", [])
+    monkeypatch.setattr(srv, "_main_loop", None)
+    monkeypatch.setattr(srv, "_background_scans", False)
+    yield
+    assert srv.wait_for_workspace_scan(timeout=10), "scan thread left running"
+
+
+def test_background_scans_off_by_default_for_library_use():
+    """A fresh import scans inline (deterministic library/test use)."""
+    import subprocess
+    out = subprocess.run(
+        [sys.executable, "-c", "import adams_cmd_lsp.server as s; print(s._background_scans)"],
+        capture_output=True, text=True, timeout=120,
+        cwd=os.path.join(os.path.dirname(__file__), ".."),
+    )
+    assert out.stdout.strip() == "False", out.stderr
+
+
+def test_main_turns_background_scans_on(monkeypatch, scan_state):
+    """The real server entry point scans in the background."""
+    import types as python_types
+    seen = []
+    monkeypatch.setattr(srv, "_macro_show_hint", True)
+    monkeypatch.setattr(sys, "argv", ["adams-cmd-lsp", "--stdio"])
+    monkeypatch.setattr(
+        srv, "server", python_types.SimpleNamespace(start_io=lambda: seen.append(srv._background_scans))
+    )
+    srv.main()
+    assert seen == [True]
+
+
+def test_on_initialized_returns_before_background_scan_finishes(tmp_path, monkeypatch, scan_state):
+    """With background scans on, on_initialized returns at once; the index builds off-thread."""
+    import threading
+    release = threading.Event()
+    started = threading.Event()
+    calls = []
+
+    def slow_build(paths):
+        started.set()
+        release.wait(10)
+        calls.append(threading.current_thread().name)
+
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path))
+    monkeypatch.setattr(srv, "_build_index_for_workspace", slow_build)
+    monkeypatch.setattr(srv, "_background_scans", True)
+
+    srv.on_initialized(types.InitializedParams())
+    assert started.wait(5), "scan thread never started"
+    assert calls == [], "on_initialized must not wait for the index"
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert len(calls) == 1 and calls[0] != threading.main_thread().name
+
+
+def test_workspace_scans_are_serialized(tmp_path, monkeypatch, scan_state):
+    """A second scan (e.g. a settings change) waits for the running one instead of racing it."""
+    import threading
+    import time
+    active = [0]
+    peak = [0]
+    lock = threading.Lock()
+
+    def tracking_build(paths):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        time.sleep(0.2)
+        with lock:
+            active[0] -= 1
+
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path))
+    monkeypatch.setattr(srv, "_build_index_for_workspace", tracking_build)
+    monkeypatch.setattr(srv, "_background_scans", True)
+    srv._start_workspace_scan([str(tmp_path)])
+    srv._start_workspace_scan([str(tmp_path)])
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert peak[0] == 1
+
+
+def test_macro_scan_swaps_in_fresh_registry_and_keeps_live_entries(tmp_path, monkeypatch, scan_state):
+    """The scan builds a new registry off-thread and swaps it in (handlers never see a
+    half-filled dict), keeping macros registered before the scan from other sources."""
+    from adams_cmd_lsp.macros import MacroDefinition
+    (tmp_path / "tool.mac").write_text("!USER_ENTERED_COMMAND cdm disk_tool\n", encoding="utf-8")
+    live = srv._macro_registry
+    live.register(MacroDefinition(command="cli macro", parameters={}, source_file="C:/elsewhere/cli.mac"))
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path))
+
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+
+    assert srv._macro_registry is not live, "registry must be swapped, not mutated in place"
+    assert srv._macro_registry.has_command("cdm disk_tool")
+    assert srv._macro_registry.has_command("cli macro")
+
+
+def test_scan_reapplies_open_buffers_and_revalidates(tmp_path, monkeypatch, scan_state):
+    """Open documents win over disk after the swap, and every open document is re-linted
+    so early false E001s (incomplete registry) are corrected."""
+    (tmp_path / "m").mkdir()  # _refresh_macro_file fnmatches '**/*.mac': needs a folder
+    mac = tmp_path / "m" / "tool.mac"
+    mac.write_text("!USER_ENTERED_COMMAND cdm disk_name\n", encoding="utf-8")
+    uri = mac.as_uri()
+    other = "file:///C:/x/other.cmd"
+    docs = {uri: "!USER_ENTERED_COMMAND cdm buffer_name\n", other: "cdm buffer_name\n"}
+    validated = []
+    monkeypatch.setattr(srv, "_validate_document", lambda u, t: validated.append(u))
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path, docs))
+    monkeypatch.setattr(srv, "_workspace_roots", [str(tmp_path)])
+
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+
+    assert srv._macro_registry.has_command("cdm buffer_name")
+    assert not srv._macro_registry.has_command("cdm disk_name")
+    assert set(validated) == {uri, other}
+
+
+def test_index_swap_keeps_files_indexed_meanwhile(tmp_path, monkeypatch, scan_state):
+    """The reference index is rebuilt into fresh objects and swapped; entries for files
+    the walk did not cover (e.g. an open document outside the workspace) survive."""
+    (tmp_path / "a.cmd").write_text("part create rigid_body name_and_position part_name = .m.p1\n",
+                                    encoding="utf-8")
+    outside = "C:/elsewhere/out.cmd"
+    srv._object_index.update_file(outside, [], [])
+    srv._macro_index.update_file(outside, [])
+    old_obj, old_mac = srv._object_index, srv._macro_index
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path))
+
+    srv._build_index_for_workspace([str(tmp_path)])
+
+    assert srv._object_index is not old_obj and srv._macro_index is not old_mac
+    assert outside in srv._object_index._defs_by_file
+    assert outside in srv._macro_index._refs_by_file
+    assert srv._object_index.get_definitions(".m.p1")
+
+
+def test_scan_results_are_installed_on_the_event_loop_thread(tmp_path, monkeypatch, scan_state):
+    """Swaps, log messages and diagnostics run on the server's loop thread, never on the
+    scan thread, so handlers can't observe a registry mid-change and stdout isn't shared."""
+    import asyncio
+    import threading
+    loop = asyncio.new_event_loop()
+    t = threading.Thread(target=loop.run_forever, name="fake-pygls-loop", daemon=True)
+    t.start()
+    try:
+        seen = []
+        monkeypatch.setattr(srv, "_main_loop", loop)
+        assert srv._run_on_main(lambda: seen.append(threading.current_thread().name) or 7) == 7
+        assert seen == ["fake-pygls-loop"]
+
+        logs_threads = []
+        server = _make_scan_server(tmp_path)
+        server.window_log_message = lambda p: logs_threads.append(threading.current_thread().name)
+        monkeypatch.setattr(srv, "server", server)
+        monkeypatch.setattr(srv, "_background_scans", True)
+        (tmp_path / "t.mac").write_text("!USER_ENTERED_COMMAND cdm t\n", encoding="utf-8")
+        srv._start_workspace_scan([str(tmp_path)])
+        assert srv.wait_for_workspace_scan(timeout=20)
+        assert logs_threads and set(logs_threads) == {"fake-pygls-loop"}
+        assert srv._macro_registry.has_command("cdm t")
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(5)
+        loop.close()
+
+
+
+def _block_first_install(monkeypatch):
+    """Make the first _run_on_main call (the scan's swap) wait until released."""
+    import threading
+    started, release = threading.Event(), threading.Event()
+    real = srv._run_on_main
+    state = {"first": True}
+
+    def blocking(fn):
+        if state["first"]:
+            state["first"] = False
+            started.set()
+            assert release.wait(10)
+        return real(fn)
+
+    monkeypatch.setattr(srv, "_run_on_main", blocking)
+    return started, release
+
+
+def _watched(*events):
+    return types.DidChangeWatchedFilesParams(
+        changes=[types.FileEvent(uri=p.as_uri(), type=t) for p, t in events]
+    )
+
+
+def test_registry_swap_honours_files_deleted_or_changed_mid_scan(tmp_path, monkeypatch, scan_state):
+    """A .mac deleted after the scan read it is not resurrected; a changed one is not stale."""
+    (tmp_path / "m").mkdir()
+    gone, changed = tmp_path / "m" / "gone.mac", tmp_path / "m" / "changed.mac"
+    gone.write_text("!USER_ENTERED_COMMAND cdm gone\n", encoding="utf-8")
+    changed.write_text("!USER_ENTERED_COMMAND cdm old_name\n", encoding="utf-8")
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path))
+    monkeypatch.setattr(srv, "_validate_document", lambda u, t: None)
+    monkeypatch.setattr(srv, "_workspace_roots", [str(tmp_path)])
+    monkeypatch.setattr(srv, "_background_scans", True)
+    started, release = _block_first_install(monkeypatch)
+
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+    assert started.wait(10)
+    gone.unlink()
+    changed.write_text("!USER_ENTERED_COMMAND cdm new_name\n", encoding="utf-8")
+    srv.did_change_watched_files(_watched(
+        (gone, types.FileChangeType.Deleted), (changed, types.FileChangeType.Changed)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+
+    reg = srv._macro_registry
+    assert not reg.has_command("cdm gone")
+    assert not reg.has_command("cdm old_name")
+    assert reg.has_command("cdm new_name")
+
+
+def test_ude_swap_honours_file_deleted_mid_scan(tmp_path, monkeypatch, scan_state):
+    """A UDE definition file deleted mid-scan is not resurrected by the swap."""
+    ude = tmp_path / "u" / "defs.cmd"
+    ude.parent.mkdir()
+    ude.write_text("ude create definition definition_name=.lib.gone_ude parameters=$model.k\n",
+                   encoding="utf-8")
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path))
+    monkeypatch.setattr(srv, "_validate_document", lambda u, t: None)
+    monkeypatch.setattr(srv, "_workspace_roots", [str(tmp_path)])
+    monkeypatch.setattr(srv, "_background_scans", True)
+    started, release = _block_first_install(monkeypatch)
+
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+    assert started.wait(10)
+    ude.unlink()
+    srv.did_change_watched_files(_watched((ude, types.FileChangeType.Deleted)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._ude_registry.lookup(".lib.gone_ude") is None
+
+
+def test_index_swap_honours_files_deleted_or_changed_mid_scan(tmp_path, monkeypatch, scan_state):
+    """Reference/object index: no definitions into a deleted file, no stale definitions."""
+    gone, changed = tmp_path / "gone.cmd", tmp_path / "changed.cmd"
+    mk = "part create rigid_body name_and_position part_name = {}\n"
+    gone.write_text(mk.format(".m.pa"), encoding="utf-8")
+    changed.write_text(mk.format(".m.pb"), encoding="utf-8")
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path))
+    monkeypatch.setattr(srv, "_validate_document", lambda u, t: None)
+    monkeypatch.setattr(srv, "_background_scans", True)
+    started, release = _block_first_install(monkeypatch)
+
+    srv._start_workspace_scan([str(tmp_path)], scan_macros=False)
+    assert started.wait(10)
+    gone.unlink()
+    changed.write_text(mk.format(".m.pc"), encoding="utf-8")
+    srv.did_change_watched_files(_watched(
+        (gone, types.FileChangeType.Deleted), (changed, types.FileChangeType.Changed)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+
+    assert srv._object_index.get_definitions(".m.pa") == []
+    assert srv._object_index.get_definitions(".m.pb") == []
+    assert srv._object_index.get_definitions(".m.pc")
+    assert not any(os.path.basename(f) == "gone.cmd" for f in srv._macro_index.all_files())
+
+
+def test_registries_are_installed_before_the_reference_index_is_built(tmp_path, monkeypatch, scan_state):
+    """Macro/UDE registries (cheap) go live first so open docs lose false E001s quickly;
+    the slow reference index follows as a second step."""
+    (tmp_path / "t.mac").write_text("!USER_ENTERED_COMMAND cdm early\n", encoding="utf-8")
+    order = []
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path, {"file:///C:/x/a.cmd": "cdm early\n"}))
+    monkeypatch.setattr(srv, "_validate_document", lambda u, t: order.append("relint"))
+    monkeypatch.setattr(
+        srv, "_build_index_for_workspace",
+        lambda paths: order.append(("index", srv._macro_registry.has_command("cdm early"))),
+    )
+    srv._start_workspace_scan([str(tmp_path)])
+    assert order == ["relint", ("index", True)]
+
+
+def test_run_on_main_drops_work_when_loop_not_running():
+    """With a captured loop that is stopped or closed (shutdown), work is dropped, not run
+    on the scan thread."""
+    import asyncio
+    called = []
+    loop = asyncio.new_event_loop()
+    try:
+        orig = srv._main_loop
+        srv._main_loop = loop
+        assert srv._run_on_main(lambda: called.append(1) or 5) is None
+        loop.close()
+        assert srv._run_on_main(lambda: called.append(2) or 5) is None
+    finally:
+        srv._main_loop = orig
+        if not loop.is_closed():
+            loop.close()
+    assert called == []
+    if srv._main_loop is None:  # no loop captured: library use runs inline
+        assert srv._run_on_main(lambda: 9) == 9
+
+
+def test_raising_scan_logs_warning_and_server_stays_usable(tmp_path, monkeypatch, scan_state):
+    """A scan that raises logs a warning, clears the in-flight state, and a later scan works."""
+    logs = []
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path, logs=logs))
+    monkeypatch.setattr(srv, "_background_scans", True)
+    monkeypatch.setattr(srv, "_scan_workspace_macros", False)
+    real_build = srv._build_index_for_workspace
+
+    def boom(paths):
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(srv, "_build_index_for_workspace", boom)
+    srv._start_workspace_scan([str(tmp_path)])
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert any("workspace scan failed" in m and "disk on fire" in m for m in logs), logs
+    assert srv._scan_dirty is None
+
+    (tmp_path / "a.cmd").write_text("part create rigid_body name_and_position part_name = .m.ok\n",
+                                    encoding="utf-8")
+    monkeypatch.setattr(srv, "_build_index_for_workspace", real_build)
+    srv._start_workspace_scan([str(tmp_path)])
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._object_index.get_definitions(".m.ok")
+
+
+
+# ---------------------------------------------------------------------------
+# Dirty-path re-sync: root-level files, open buffers, ignores, phase boundaries
+# ---------------------------------------------------------------------------
+
+def _block_nth_install(monkeypatch, n=1):
+    """Block the n-th _run_on_main call (1 = registry install, 2 = index swap)."""
+    import threading
+    started, release = threading.Event(), threading.Event()
+    real = srv._run_on_main
+    count = [0]
+
+    def blocking(fn):
+        count[0] += 1
+        if count[0] == n:
+            started.set()
+            assert release.wait(10)
+        return real(fn)
+
+    monkeypatch.setattr(srv, "_run_on_main", blocking)
+    return started, release
+
+
+def _scan_env(monkeypatch, tmp_path, docs=None):
+    """Background mode, a mock server whose open docs can be added mid-test."""
+    import types as python_types
+    server = _make_scan_server(tmp_path, docs)
+    server.workspace.get_text_document = lambda u: server.workspace.text_documents[u]
+    monkeypatch.setattr(srv, "server", server)
+    monkeypatch.setattr(srv, "_validate_document", lambda u, t: None)
+    monkeypatch.setattr(srv, "_workspace_roots", [str(tmp_path)])
+    monkeypatch.setattr(srv, "_background_scans", True)
+
+    def open_doc(path, text):
+        server.workspace.text_documents[path.as_uri()] = python_types.SimpleNamespace(source=text)
+        srv.did_open(types.DidOpenTextDocumentParams(text_document=types.TextDocumentItem(
+            uri=path.as_uri(), language_id="adams_cmd", version=1, text=text)))
+
+    return server, open_doc
+
+
+_UDE = "ude create definition definition_name=.lib.{} parameters=$model.k\n"
+
+
+def test_root_level_mac_changed_mid_scan_is_kept(tmp_path, monkeypatch, scan_state):
+    """'**/*.mac' covers a root-level file in the dirty re-read too (no lost definitions)."""
+    mac = tmp_path / "root.mac"
+    mac.write_text("!USER_ENTERED_COMMAND cdm root_old\n", encoding="utf-8")
+    _scan_env(monkeypatch, tmp_path)
+    started, release = _block_nth_install(monkeypatch)
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+    assert started.wait(10)
+    mac.write_text("!USER_ENTERED_COMMAND cdm root_new\n", encoding="utf-8")
+    srv.did_change_watched_files(_watched((mac, types.FileChangeType.Changed)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._macro_registry.has_command("cdm root_new")
+    assert not srv._macro_registry.has_command("cdm root_old")
+
+
+def test_root_level_mac_opened_mid_scan_buffer_wins(tmp_path, monkeypatch, scan_state):
+    """A root-level .mac opened mid-scan with an unsaved buffer: the buffer wins."""
+    mac = tmp_path / "root.mac"
+    mac.write_text("!USER_ENTERED_COMMAND cdm on_disk\n", encoding="utf-8")
+    _, open_doc = _scan_env(monkeypatch, tmp_path)
+    started, release = _block_nth_install(monkeypatch)
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+    assert started.wait(10)
+    open_doc(mac, "!USER_ENTERED_COMMAND cdm in_buffer\n")
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._macro_registry.has_command("cdm in_buffer")
+    assert not srv._macro_registry.has_command("cdm on_disk")
+
+
+def test_root_level_ude_changed_mid_scan_is_kept(tmp_path, monkeypatch, scan_state):
+    """'**/*.cmd' covers a root-level UDE file in the dirty re-read."""
+    cmd = tmp_path / "defs.cmd"
+    cmd.write_text(_UDE.format("old_ude"), encoding="utf-8")
+    _scan_env(monkeypatch, tmp_path)
+    started, release = _block_nth_install(monkeypatch)
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+    assert started.wait(10)
+    cmd.write_text(_UDE.format("new_ude"), encoding="utf-8")
+    srv.did_change_watched_files(_watched((cmd, types.FileChangeType.Changed)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._ude_registry.lookup(".lib.new_ude") is not None
+    assert srv._ude_registry.lookup(".lib.old_ude") is None
+
+
+def test_root_level_ude_opened_mid_scan_buffer_wins(tmp_path, monkeypatch, scan_state):
+    cmd = tmp_path / "defs.cmd"
+    cmd.write_text(_UDE.format("disk_ude"), encoding="utf-8")
+    _, open_doc = _scan_env(monkeypatch, tmp_path)
+    started, release = _block_nth_install(monkeypatch)
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+    assert started.wait(10)
+    open_doc(cmd, _UDE.format("buffer_ude"))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._ude_registry.lookup(".lib.buffer_ude") is not None
+    assert srv._ude_registry.lookup(".lib.disk_ude") is None
+
+
+def test_did_save_root_level_mac_outside_scan_registers(tmp_path, monkeypatch, scan_state):
+    """did_save of a root-level .mac matches '**/*.mac' (pathlib semantics, not fnmatch)."""
+    import types as python_types
+    mac = tmp_path / "root.mac"
+    text = "!USER_ENTERED_COMMAND cdm saved_root\n"
+    mac.write_text(text, encoding="utf-8")
+    server, _ = _scan_env(monkeypatch, tmp_path)
+    server.workspace.text_documents[mac.as_uri()] = python_types.SimpleNamespace(source=text)
+    srv.did_save(types.DidSaveTextDocumentParams(
+        text_document=types.TextDocumentIdentifier(uri=mac.as_uri())))
+    assert srv._macro_registry.has_command("cdm saved_root")
+
+
+def test_did_save_mid_scan_unsaved_buffer_wins(tmp_path, monkeypatch, scan_state):
+    """did_save mid-scan where the buffer differs from disk: the buffer wins after the swap."""
+    import types as python_types
+    (tmp_path / "m").mkdir()
+    mac = tmp_path / "m" / "s.mac"
+    mac.write_text("!USER_ENTERED_COMMAND cdm disk_save\n", encoding="utf-8")
+    server, _ = _scan_env(monkeypatch, tmp_path)
+    started, release = _block_nth_install(monkeypatch)
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+    assert started.wait(10)
+    server.workspace.text_documents[mac.as_uri()] = python_types.SimpleNamespace(
+        source="!USER_ENTERED_COMMAND cdm buffer_save\n")
+    srv.did_save(types.DidSaveTextDocumentParams(
+        text_document=types.TextDocumentIdentifier(uri=mac.as_uri())))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._macro_registry.has_command("cdm buffer_save")
+    assert not srv._macro_registry.has_command("cdm disk_save")
+
+
+def test_dirty_path_in_ignored_folder_is_not_registered(tmp_path, monkeypatch, scan_state):
+    """A dirty path the ignore settings cover stays out, as it would in the scan."""
+    (tmp_path / ".worktrees" / "a").mkdir(parents=True)
+    wmac = tmp_path / ".worktrees" / "a" / "w.mac"
+    wcmd = tmp_path / ".worktrees" / "a" / "w.cmd"
+    _scan_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [".worktrees/*"])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", [".worktrees/*"])
+    started, release = _block_nth_install(monkeypatch)
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+    assert started.wait(10)
+    wmac.write_text("!USER_ENTERED_COMMAND cdm ignored\n", encoding="utf-8")
+    wcmd.write_text(_UDE.format("ignored_ude"), encoding="utf-8")
+    srv.did_change_watched_files(_watched(
+        (wmac, types.FileChangeType.Created), (wcmd, types.FileChangeType.Created)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert not srv._macro_registry.has_command("cdm ignored")
+    assert srv._ude_registry.lookup(".lib.ignored_ude") is None
+
+
+def test_deleted_event_for_open_buffer_keeps_buffer_live_handler(tmp_path, monkeypatch, scan_state):
+    """Outside a scan: a Deleted event for a file still open keeps the buffer's macro."""
+    import types as python_types
+    (tmp_path / "m").mkdir()
+    mac = tmp_path / "m" / "o.mac"
+    text = "!USER_ENTERED_COMMAND cdm open_kept\n"
+    mac.write_text(text, encoding="utf-8")
+    server, _ = _scan_env(monkeypatch, tmp_path)
+    server.workspace.text_documents[mac.as_uri()] = python_types.SimpleNamespace(source=text)
+    srv._refresh_macro_file(mac.as_uri(), text)
+    mac.unlink()
+    srv.did_change_watched_files(_watched((mac, types.FileChangeType.Deleted)))
+    assert srv._macro_registry.has_command("cdm open_kept")
+
+
+def test_deleted_event_for_open_buffer_keeps_buffer_at_swap(tmp_path, monkeypatch, scan_state):
+    """Mid-scan: same rule at the swap — the open buffer wins over the deletion."""
+    import types as python_types
+    (tmp_path / "m").mkdir()
+    mac = tmp_path / "m" / "o.mac"
+    mac.write_text("!USER_ENTERED_COMMAND cdm open_disk\n", encoding="utf-8")
+    server, _ = _scan_env(monkeypatch, tmp_path)
+    started, release = _block_nth_install(monkeypatch)
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+    assert started.wait(10)
+    server.workspace.text_documents[mac.as_uri()] = python_types.SimpleNamespace(
+        source="!USER_ENTERED_COMMAND cdm open_buf\n")
+    mac.unlink()
+    srv.did_change_watched_files(_watched((mac, types.FileChangeType.Deleted)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._macro_registry.has_command("cdm open_buf")
+    assert not srv._macro_registry.has_command("cdm open_disk")
+
+
+def test_event_between_registry_install_and_index_swap(tmp_path, monkeypatch, scan_state):
+    """A deletion after phase 1 (registries live) but before phase 2 (index swap) is
+    honoured by both."""
+    (tmp_path / "m").mkdir()
+    mac = tmp_path / "m" / "late.mac"
+    cmd = tmp_path / "late.cmd"
+    mac.write_text("!USER_ENTERED_COMMAND cdm late\n", encoding="utf-8")
+    cmd.write_text("part create rigid_body name_and_position part_name = .m.late\n", encoding="utf-8")
+    _scan_env(monkeypatch, tmp_path)
+    started, release = _block_nth_install(monkeypatch, n=2)
+    srv._start_workspace_scan([str(tmp_path)])
+    assert started.wait(10)
+    assert srv._macro_registry.has_command("cdm late")  # phase 1 installed
+    mac.unlink()
+    cmd.unlink()
+    srv.did_change_watched_files(_watched(
+        (mac, types.FileChangeType.Deleted), (cmd, types.FileChangeType.Deleted)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert not srv._macro_registry.has_command("cdm late")
+    assert srv._object_index.get_definitions(".m.late") == []
+
+
+def test_back_to_back_scans_reset_dirty_set(tmp_path, monkeypatch, scan_state):
+    """Each scan starts with an empty dirty set; it is cleared when the scan ends."""
+    mac = tmp_path / "x.mac"
+    mac.write_text("!USER_ENTERED_COMMAND cdm x\n", encoding="utf-8")
+    _scan_env(monkeypatch, tmp_path)
+    started, release = _block_nth_install(monkeypatch)
+    gen0 = srv._scan_generation
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+    assert started.wait(10)
+    srv.did_change_watched_files(_watched((mac, types.FileChangeType.Changed)))
+    assert srv._scan_dirty
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._scan_dirty is None
+
+    started2, release2 = _block_nth_install(monkeypatch)
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+    assert started2.wait(10)
+    assert srv._scan_dirty == {}
+    assert srv._scan_generation == gen0 + 2
+    release2.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._scan_dirty is None
+
+
+
+# ---------------------------------------------------------------------------
+# Closing a file that was deleted while open removes its entries (no ghosts)
+# ---------------------------------------------------------------------------
+
+def _open_close_env(monkeypatch, tmp_path):
+    server, open_doc = _scan_env(monkeypatch, tmp_path)
+
+    def close_doc(path):
+        server.workspace.text_documents.pop(path.as_uri(), None)  # pygls removes it first
+        srv.did_close(types.DidCloseTextDocumentParams(
+            text_document=types.TextDocumentIdentifier(uri=path.as_uri())))
+
+    monkeypatch.setattr(server, "text_document_publish_diagnostics", lambda p: None, raising=False)
+    return server, open_doc, close_doc
+
+
+_GHOST_MAC = "!USER_ENTERED_COMMAND cdm b\npart create rigid_body name_and_position part_name = .m.ghost\n"
+
+
+def _assert_no_ghost(path):
+    assert not srv._macro_registry.has_command("cdm b")
+    assert srv._object_index.get_definitions(".m.ghost") == []
+    norm = os.path.normcase(str(path))
+    assert not any(os.path.normcase(f) == norm for f in srv._macro_index.all_files())
+
+
+def test_close_after_delete_while_open_removes_entries(tmp_path, monkeypatch, scan_state):
+    """Delete while open keeps entries (buffer wins); closing the buffer drops them."""
+    mac = tmp_path / "r.mac"
+    mac.write_text(_GHOST_MAC, encoding="utf-8")
+    _, open_doc, close_doc = _open_close_env(monkeypatch, tmp_path)
+    open_doc(mac, _GHOST_MAC)
+    mac.unlink()
+    srv.did_change_watched_files(_watched((mac, types.FileChangeType.Deleted)))
+    assert srv._macro_registry.has_command("cdm b")  # still open: buffer wins
+    close_doc(mac)
+    _assert_no_ghost(mac)
+
+
+def test_close_after_delete_removes_ude(tmp_path, monkeypatch, scan_state):
+    cmd = tmp_path / "defs.cmd"
+    cmd.write_text(_UDE.format("ghost_ude"), encoding="utf-8")
+    _, open_doc, close_doc = _open_close_env(monkeypatch, tmp_path)
+    open_doc(cmd, _UDE.format("ghost_ude"))
+    assert srv._ude_registry.lookup(".lib.ghost_ude") is not None
+    cmd.unlink()
+    srv.did_change_watched_files(_watched((cmd, types.FileChangeType.Deleted)))
+    close_doc(cmd)
+    assert srv._ude_registry.lookup(".lib.ghost_ude") is None
+
+
+def test_close_of_existing_file_keeps_entries(tmp_path, monkeypatch, scan_state):
+    """Closing a file that still exists on disk leaves its entries alone."""
+    mac = tmp_path / "r.mac"
+    mac.write_text(_GHOST_MAC, encoding="utf-8")
+    _, open_doc, close_doc = _open_close_env(monkeypatch, tmp_path)
+    open_doc(mac, _GHOST_MAC)
+    close_doc(mac)
+    assert srv._macro_registry.has_command("cdm b")
+
+
+def test_close_after_delete_during_blocked_scan_no_ghost_after_swap(tmp_path, monkeypatch, scan_state):
+    """Delete + close while a scan is blocked before its swaps: the swap must not bring it back."""
+    mac = tmp_path / "r.mac"
+    mac.write_text(_GHOST_MAC, encoding="utf-8")
+    _, open_doc, close_doc = _open_close_env(monkeypatch, tmp_path)
+    open_doc(mac, _GHOST_MAC)
+    started, release = _block_nth_install(monkeypatch)
+    srv._start_workspace_scan([str(tmp_path)])
+    assert started.wait(10)
+    mac.unlink()
+    srv.did_change_watched_files(_watched((mac, types.FileChangeType.Deleted)))
+    close_doc(mac)
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    _assert_no_ghost(mac)
+
+
+def test_close_after_delete_then_full_rescan_no_ghost(tmp_path, monkeypatch, scan_state):
+    """After delete + close, a later full scan does not carry a stale live entry over."""
+    mac = tmp_path / "r.mac"
+    mac.write_text(_GHOST_MAC, encoding="utf-8")
+    _, open_doc, close_doc = _open_close_env(monkeypatch, tmp_path)
+    open_doc(mac, _GHOST_MAC)
+    mac.unlink()
+    srv.did_change_watched_files(_watched((mac, types.FileChangeType.Deleted)))
+    close_doc(mac)
+    srv._start_workspace_scan([str(tmp_path)])
+    assert srv.wait_for_workspace_scan(timeout=10)
+    _assert_no_ghost(mac)
+
+
+@pytest.mark.parametrize("rel", [".worktrees/a/w.mac", "notes/x.txt.mac.bak"])
+def test_watched_changed_event_respects_patterns_and_ignores(tmp_path, monkeypatch, scan_state, rel):
+    """Outside a scan, Created/Changed go through the same match/ignore rules as did_save."""
+    p = tmp_path / rel
+    p.parent.mkdir(parents=True)
+    p.write_text("!USER_ENTERED_COMMAND cdm should_not_register\n", encoding="utf-8")
+    _scan_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [".worktrees/*"])
+    srv.did_change_watched_files(_watched((p, types.FileChangeType.Changed)))
+    assert not srv._macro_registry.has_command("cdm should_not_register")
+
+
+def test_watched_changed_event_refreshes_ude(tmp_path, monkeypatch, scan_state):
+    """A Changed event on a UDE .cmd updates the UDE registry too."""
+    cmd = tmp_path / "defs.cmd"
+    cmd.write_text(_UDE.format("w_old"), encoding="utf-8")
+    _scan_env(monkeypatch, tmp_path)
+    srv._refresh_ude_file(cmd.as_uri(), cmd.read_text(encoding="utf-8"))
+    cmd.write_text(_UDE.format("w_new"), encoding="utf-8")
+    srv.did_change_watched_files(_watched((cmd, types.FileChangeType.Changed)))
+    assert srv._ude_registry.lookup(".lib.w_new") is not None
+    assert srv._ude_registry.lookup(".lib.w_old") is None
+
+
+def test_watched_deleted_event_removes_ude_and_index_entries(tmp_path, monkeypatch, scan_state):
+    """Deleting a closed file (no scan running) drops its UDEs and every index entry,
+    including walk-indexed keys whose separators differ from the URI-derived path."""
+    cmd = tmp_path / "defs.cmd"
+    text = _UDE.format("del_ude") + "part create rigid_body name_and_position part_name = .m.del\n"
+    cmd.write_text(text, encoding="utf-8")
+    _scan_env(monkeypatch, tmp_path)
+    srv._start_workspace_scan([str(tmp_path)])
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._ude_registry.lookup(".lib.del_ude") is not None
+    assert srv._object_index.get_definitions(".m.del")
+    cmd.unlink()
+    srv.did_change_watched_files(_watched((cmd, types.FileChangeType.Deleted)))
+    assert srv._ude_registry.lookup(".lib.del_ude") is None
+    assert srv._object_index.get_definitions(".m.del") == []
+    norm = os.path.normcase(str(cmd))
+    assert not any(os.path.normcase(f) == norm for f in srv._macro_index.all_files())
+
+
+def test_index_swap_does_not_index_ignored_file_saved_mid_scan(tmp_path, monkeypatch, scan_state):
+    """A file under an ignored folder that changes during the walk stays out of the index."""
+    ign = tmp_path / ".worktrees" / "w" / "x.cmd"
+    ign.parent.mkdir(parents=True)
+    keep = tmp_path / "keep.cmd"
+    mk = "part create rigid_body name_and_position part_name = {}\n"
+    ign.write_text(mk.format(".m.ign_old"), encoding="utf-8")
+    keep.write_text(mk.format(".m.keep_old"), encoding="utf-8")
+    _scan_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [".worktrees/*"])
+    started, release = _block_nth_install(monkeypatch)
+    srv._start_workspace_scan([str(tmp_path)], scan_macros=False)
+    assert started.wait(10)
+    ign.write_text(mk.format(".m.ign_new"), encoding="utf-8")
+    keep.write_text(mk.format(".m.keep_new"), encoding="utf-8")
+    srv.did_change_watched_files(_watched(
+        (ign, types.FileChangeType.Changed), (keep, types.FileChangeType.Changed)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._object_index.get_definitions(".m.ign_new") == []
+    assert srv._object_index.get_definitions(".m.ign_old") == []
+    assert srv._object_index.get_definitions(".m.keep_new")
+    assert srv._object_index.get_definitions(".m.keep_old") == []
+
+
+def test_index_swap_keeps_outside_root_file_changed_mid_scan(tmp_path, monkeypatch, scan_state):
+    """A file outside every workspace root that changes mid-walk is re-read, not dropped."""
+    ws, outside_dir = tmp_path / "ws", tmp_path / "elsewhere"
+    ws.mkdir()
+    outside_dir.mkdir()
+    outside = outside_dir / "o.cmd"
+    mk = "part create rigid_body name_and_position part_name = {}\n"
+    outside.write_text(mk.format(".m.out_old"), encoding="utf-8")
+    _scan_env(monkeypatch, ws)
+    started, release = _block_nth_install(monkeypatch)
+    srv._start_workspace_scan([str(ws)], scan_macros=False)
+    assert started.wait(10)
+    outside.write_text(mk.format(".m.out_new"), encoding="utf-8")
+    srv.did_change_watched_files(_watched((outside, types.FileChangeType.Changed)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._object_index.get_definitions(".m.out_new")
+    assert srv._object_index.get_definitions(".m.out_old") == []
+
+
+def test_enabling_scan_via_config_also_scans_udes(tmp_path, monkeypatch, scan_state):
+    """Turning scanWorkspaceMacros on at runtime loads workspace UDEs too (startup skipped them)."""
+    (tmp_path / "defs.cmd").write_text(_UDE.format("late_ude"), encoding="utf-8")
+    (tmp_path / "t.mac").write_text("!USER_ENTERED_COMMAND cdm late\n", encoding="utf-8")
+    _scan_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(srv, "_scan_workspace_macros", False)
+    srv.did_change_configuration(types.DidChangeConfigurationParams(
+        settings={"msc-adams": {"linter": {"scanWorkspaceMacros": True}}}))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._macro_registry.has_command("cdm late")
+    assert srv._ude_registry.lookup(".lib.late_ude") is not None
+
+
+def test_matches_scan_nested_roots_tries_every_root(tmp_path, monkeypatch):
+    """With nested workspace roots, an ignore hit under one root must not hide a file
+    another root legitimately scans (scan_macro_files works per root)."""
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    f = sub / "n.mac"
+    f.write_text("!USER_ENTERED_COMMAND cdm nested\n", encoding="utf-8")
+    monkeypatch.setattr(srv, "_workspace_roots", [str(tmp_path), str(sub)])
+    assert srv._matches_scan(str(f), ["**/*.mac"], ["sub/*"]) is True
+    monkeypatch.setattr(srv, "_workspace_roots", [str(tmp_path)])
+    assert srv._matches_scan(str(f), ["**/*.mac"], ["sub/*"]) is False

@@ -401,7 +401,7 @@
                             "type": "string"
                         },
                         "default": [],
-                        "description": "Glob patterns (relative to each scanned directory) for macro files to exclude from scanning. Example: '**/generated/**'. Common directories like .git, node_modules, __pycache__ are excluded automatically."
+                        "description": "Glob patterns (relative to each scanned directory) for macro files to exclude from scanning. Also applies to the reference index used by Go to Definition / Find All References: a folder matched by a pattern ending in '*' is skipped entirely there, for .cmd files too, so a broad pattern such as '*' or '**/*' hides every subfolder from Go to Definition / Find All References. Example: '**/generated/**', '.worktrees/*'. Common directories like .git, node_modules, __pycache__ are excluded automatically."
                     },
                     "msc-adams.linter.scanWorkspaceMacros": {
                         "type": "boolean",
@@ -429,7 +429,7 @@
                             "type": "string"
                         },
                         "default": [],
-                        "description": "Glob patterns (relative to each scanned directory) for UDE definition files to exclude from scanning."
+                        "description": "Glob patterns (relative to each scanned directory) for UDE definition files to exclude from scanning. Also applies to the reference index used by Go to Definition / Find All References: a folder matched by a pattern ending in '*' is skipped entirely there, for .mac files too, and a file pattern such as '**/*.cmd' drops those .cmd files from the index even when they are ordinary command files rather than UDE definitions."
                     }
                 }
             }

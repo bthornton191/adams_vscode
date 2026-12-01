@@ -102,6 +102,18 @@ class MacroIndex:
                     result.append((path, ref))
         return result
 
+    def absorb_missing_files(self, other: "MacroIndex") -> None:
+        """Copy *other*'s entries (and mtimes) for files this index has none for.
+
+        Used when a freshly built index replaces a live one: files indexed in
+        the live one meanwhile (e.g. opened documents outside the walk) survive.
+        """
+        for path, refs in list(other._refs_by_file.items()):
+            if path not in self._refs_by_file:
+                self.update_file(path, refs)
+                if path in other._mtimes:
+                    self._mtimes[path] = other._mtimes[path]
+
     def get_file_refs(self, file_path: str) -> List[MacroReference]:
         """Return all MacroReferences for *file_path* (may be empty)."""
         return list(self._refs_by_file.get(file_path, []))

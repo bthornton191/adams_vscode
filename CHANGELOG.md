@@ -86,6 +86,14 @@
     - [Improvements to the Adams View Python stub files](#improvements-to-the-adams-view-python-stub-files)
     - [Improvements to Debugger](#improvements-to-debugger)
 
+## Unreleased
+
+- **Fixed** the CMD language server ignoring `msc-adams.linter.macroIgnorePaths` / `udeIgnorePaths` for its reference index. The startup walk that powers Go to Definition and Find All References (`_collect_cmd_files`) only skipped the built-in folders (`.git`, `node_modules`, ...), so a repo with many git worktrees under `.worktrees/` re-indexed every copy before answering any request (hover stuck on "Loading"). The walk now honours both ignore settings and prunes folders a trailing-`*` pattern covers (e.g. `.worktrees/*`) instead of descending into them; a folder pattern in either setting hides that folder from Go to Definition / Find All References, while file-level patterns apply per type (`macroIgnorePaths` to `.mac`, `udeIgnorePaths` to `.cmd`). Measured on a repo with 45 worktrees and `.worktrees/*` in both settings: the index walk drops from 12,403 to 389 files.
+- **Changed** the workspace macro and UDE scans to prune the same ignored folders during the walk (built-in folders and trailing-`*` patterns such as `.worktrees/*`) instead of globbing the whole tree and filtering afterwards; on the same repo the macro scan drops from 12.5 s to 1.3 s and the UDE scan from 9.9 s to 1.5 s.
+- **Changed** the CMD language server to scan the workspace (reference index, macros, UDEs) on a background thread, so hover, Go to Definition and diagnostics are answered immediately at startup; the macro/UDE registries are installed first (open documents re-linted, so no lasting false `E001 Unknown command`), then the reference index, and files changed or deleted during the scan are re-synced from disk at each swap. On the same repo the first hover/definition answer now arrives 0.6 s after start instead of 45-51 s, the macro registry is live after ~3-4 s and the full background scan completes in ~15 s.
+- **Fixed** deleting a closed UDE definition file left its UDEs registered (and, on Windows, its Go to Definition / Find All References entries in place) until restart; the file watcher's delete handling now clears macros, UDEs and both reference indexes.
+- **Fixed** turning `msc-adams.linter.scanWorkspaceMacros` on at runtime loaded workspace macros but not workspace UDEs.
+
 ## 2.4.1 (August 25th 2026)
 
 - **Fixed** The "Build Locally" and publish tasks failed with `'vsce' is not recognized` / `Unknown command: "vsce"`. VS Code shell tasks do not add `node_modules/.bin` to `PATH`, so bare `vsce` resolved to nothing (or, via `npx`, to the deprecated global `vsce@2.15.0` with an incompatible CLI). The `tasks.json` commands now invoke the project-local `@vscode/vsce` via `npx --no-install vsce`.
