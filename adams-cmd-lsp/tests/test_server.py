@@ -5118,6 +5118,83 @@ def test_watched_changed_event_refreshes_ude(tmp_path, monkeypatch, scan_state):
     assert srv._ude_registry.lookup(".lib.w_old") is None
 
 
+def test_watched_deleted_event_removes_ude_and_index_entries(tmp_path, monkeypatch, scan_state):
+    """Deleting a closed file (no scan running) drops its UDEs and every index entry,
+    including walk-indexed keys whose separators differ from the URI-derived path."""
+    cmd = tmp_path / "defs.cmd"
+    text = _UDE.format("del_ude") + "part create rigid_body name_and_position part_name = .m.del\n"
+    cmd.write_text(text, encoding="utf-8")
+    _scan_env(monkeypatch, tmp_path)
+    srv._start_workspace_scan([str(tmp_path)])
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._ude_registry.lookup(".lib.del_ude") is not None
+    assert srv._object_index.get_definitions(".m.del")
+    cmd.unlink()
+    srv.did_change_watched_files(_watched((cmd, types.FileChangeType.Deleted)))
+    assert srv._ude_registry.lookup(".lib.del_ude") is None
+    assert srv._object_index.get_definitions(".m.del") == []
+    norm = os.path.normcase(str(cmd))
+    assert not any(os.path.normcase(f) == norm for f in srv._macro_index.all_files())
+
+
+def test_index_swap_does_not_index_ignored_file_saved_mid_scan(tmp_path, monkeypatch, scan_state):
+    """A file under an ignored folder that changes during the walk stays out of the index."""
+    ign = tmp_path / ".worktrees" / "w" / "x.cmd"
+    ign.parent.mkdir(parents=True)
+    keep = tmp_path / "keep.cmd"
+    mk = "part create rigid_body name_and_position part_name = {}\n"
+    ign.write_text(mk.format(".m.ign_old"), encoding="utf-8")
+    keep.write_text(mk.format(".m.keep_old"), encoding="utf-8")
+    _scan_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [".worktrees/*"])
+    started, release = _block_nth_install(monkeypatch)
+    srv._start_workspace_scan([str(tmp_path)], scan_macros=False)
+    assert started.wait(10)
+    ign.write_text(mk.format(".m.ign_new"), encoding="utf-8")
+    keep.write_text(mk.format(".m.keep_new"), encoding="utf-8")
+    srv.did_change_watched_files(_watched(
+        (ign, types.FileChangeType.Changed), (keep, types.FileChangeType.Changed)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._object_index.get_definitions(".m.ign_new") == []
+    assert srv._object_index.get_definitions(".m.ign_old") == []
+    assert srv._object_index.get_definitions(".m.keep_new")
+    assert srv._object_index.get_definitions(".m.keep_old") == []
+
+
+def test_index_swap_keeps_outside_root_file_changed_mid_scan(tmp_path, monkeypatch, scan_state):
+    """A file outside every workspace root that changes mid-walk is re-read, not dropped."""
+    ws, outside_dir = tmp_path / "ws", tmp_path / "elsewhere"
+    ws.mkdir()
+    outside_dir.mkdir()
+    outside = outside_dir / "o.cmd"
+    mk = "part create rigid_body name_and_position part_name = {}\n"
+    outside.write_text(mk.format(".m.out_old"), encoding="utf-8")
+    _scan_env(monkeypatch, ws)
+    started, release = _block_nth_install(monkeypatch)
+    srv._start_workspace_scan([str(ws)], scan_macros=False)
+    assert started.wait(10)
+    outside.write_text(mk.format(".m.out_new"), encoding="utf-8")
+    srv.did_change_watched_files(_watched((outside, types.FileChangeType.Changed)))
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._object_index.get_definitions(".m.out_new")
+    assert srv._object_index.get_definitions(".m.out_old") == []
+
+
+def test_enabling_scan_via_config_also_scans_udes(tmp_path, monkeypatch, scan_state):
+    """Turning scanWorkspaceMacros on at runtime loads workspace UDEs too (startup skipped them)."""
+    (tmp_path / "defs.cmd").write_text(_UDE.format("late_ude"), encoding="utf-8")
+    (tmp_path / "t.mac").write_text("!USER_ENTERED_COMMAND cdm late\n", encoding="utf-8")
+    _scan_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(srv, "_scan_workspace_macros", False)
+    srv.did_change_configuration(types.DidChangeConfigurationParams(
+        settings={"msc-adams": {"linter": {"scanWorkspaceMacros": True}}}))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._macro_registry.has_command("cdm late")
+    assert srv._ude_registry.lookup(".lib.late_ude") is not None
+
+
 def test_matches_scan_nested_roots_tries_every_root(tmp_path, monkeypatch):
     """With nested workspace roots, an ignore hit under one root must not hide a file
     another root legitimately scans (scan_macro_files works per root)."""

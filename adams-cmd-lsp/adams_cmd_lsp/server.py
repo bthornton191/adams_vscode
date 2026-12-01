@@ -799,13 +799,7 @@ def _collect_cmd_files(roots):
     * a file is skipped when it matches its own list only: macro patterns
       drop ``.mac`` files, UDE patterns drop ``.cmd`` files.
     """
-    def _norm(pats):
-        return [p.replace("\\", "/") for p in (pats or []) if p]
-
-    macro_ign = _norm(_macro_ignore_patterns)
-    ude_ign = _norm(_ude_ignore_patterns)
-    dir_ign = macro_ign + ude_ign  # is_pruned_dir only prunes trailing-* ones
-    file_ign = {".mac": macro_ign, ".cmd": ude_ign}
+    dir_ign, file_ign = _index_ignore_lists()
 
     results = []
     for root in roots:
@@ -818,14 +812,63 @@ def _collect_cmd_files(roots):
             # Prune ignored directories in-place so os.walk doesn't recurse
             dirnames[:] = [d for d in dirnames if not is_pruned_dir(d, rel_dir + d, dir_ign)]
             for fname in filenames:
-                ext = Path(fname).suffix.lower()
-                if ext not in _index_cmd_extensions:
-                    continue
-                pats = file_ign.get(ext, ())
-                if pats and any(fnmatch.fnmatch(rel_dir + fname, p) for p in pats):
+                if _index_skips_file(rel_dir + fname, file_ign):
                     continue
                 results.append(Path(dirpath) / fname)
     return results
+
+
+def _index_ignore_lists():
+    """(folder-prune patterns, per-extension file patterns) for the reference index,
+    with backslashes normalised; is_pruned_dir only prunes the trailing-* ones."""
+    def _norm(pats):
+        return [p.replace("\\", "/") for p in (pats or []) if p]
+
+    macro_ign = _norm(_macro_ignore_patterns)
+    ude_ign = _norm(_ude_ignore_patterns)
+    return macro_ign + ude_ign, {".mac": macro_ign, ".cmd": ude_ign}
+
+
+def _index_skips_file(rel, file_ign) -> bool:
+    """True if the reference index leaves out the root-relative file *rel* (wrong
+    extension, or matched by its own type's ignore list); folders are judged apart."""
+    ext = os.path.splitext(rel)[1].lower()
+    if ext not in _index_cmd_extensions:
+        return True
+    pats = file_ign.get(ext, ())
+    return bool(pats) and any(fnmatch.fnmatch(rel, p) for p in pats)
+
+
+def _under_any_root(path, roots) -> bool:
+    """True if *path* lies inside one of *roots* (the walk's reach)."""
+    for root in roots:
+        try:
+            Path(path).relative_to(root)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def _index_includes(path, roots) -> bool:
+    """True if :func:`_collect_cmd_files` over *roots* would pick up *path*.
+
+    Used to re-sync files changed mid-walk without sneaking ignored ones back
+    in. Like the walk, a file counts if any root that contains it keeps it.
+    """
+    dir_ign, file_ign = _index_ignore_lists()
+    for root in roots:
+        try:
+            rel = Path(path).relative_to(root).as_posix()
+        except ValueError:
+            continue
+        parts = rel.split("/")[:-1]
+        if any(is_pruned_dir(d, "/".join(parts[:i + 1]), dir_ign) for i, d in enumerate(parts)):
+            continue
+        if _index_skips_file(rel, file_ign):
+            continue
+        return True
+    return False
 
 
 def _index_document(uri: str, text: str) -> None:
@@ -2422,8 +2465,9 @@ def did_change_configuration(params: types.DidChangeConfigurationParams):
     )
     if scan_changed and _macro_registry is not None and _workspace_roots:
         # Serialized with any running scan; re-lints open documents when done.
+        # When scanning was off until now, startup skipped the UDE scan too.
         _start_workspace_scan(
-            list(_workspace_roots), build_index=False, scan_udes=False, log_results=False
+            list(_workspace_roots), build_index=False, scan_udes=not old_scan, log_results=False
         )
 
     # Re-lint all open documents so diagnostics reflect the updated settings
@@ -2451,8 +2495,8 @@ def did_change_watched_files(params: types.DidChangeWatchedFilesParams):
                 # Open buffer wins: the user is still editing it (same rule as the swap).
                 changed = True
                 continue
-            _macro_registry.unregister_by_file(path)
-            _object_index.remove_file(path)
+            # Macros, UDEs and both indexes, matching keys across separator styles.
+            _forget_file(path)
             changed = True
         else:
             # Created or Changed — re-parse through the same pattern/ignore rules
@@ -2876,6 +2920,8 @@ def _build_index_for_workspace(workspace_paths):
                 _object_index.remove_file(key)
             if not os.path.isfile(path):
                 continue
+            if _under_any_root(path, workspace_paths) and not _index_includes(path, workspace_paths):
+                continue  # under an ignored folder / ignored pattern (outside files are kept)
             key = str(Path(path))
             try:
                 text = Path(path).read_text(encoding="utf-8", errors="replace")
