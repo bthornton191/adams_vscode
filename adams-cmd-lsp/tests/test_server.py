@@ -4367,7 +4367,7 @@ def test_collect_cmd_files_bare_name_pattern_does_not_prune(tmp_path, monkeypatc
     prune that folder either."""
     _make_ignore_tree(tmp_path)
     monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
-    monkeypatch.setattr(srv, "_ude_ignore_patterns", ["gen", "gen/"])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", ["gen", "gen/", "gen?", "gen[!x]"])
     found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
     assert "gen/auto.cmd" in found
 

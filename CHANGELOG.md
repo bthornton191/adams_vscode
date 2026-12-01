@@ -86,7 +86,7 @@
 
 ## Unreleased
 
-- **Fixed** the CMD language server ignoring `msc-adams.linter.macroIgnorePaths` / `udeIgnorePaths` for its reference index. The startup walk that powers Go to Definition and Find All References (`_collect_cmd_files`) only skipped the built-in folders (`.git`, `node_modules`, ...), so a repo with many git worktrees under `.worktrees/` re-indexed every copy before answering any request (hover stuck on "Loading"). The walk now honours both ignore settings and prunes matching folders instead of descending into them. Measured on a repo with 45 worktrees and `.worktrees/*` in both settings: the index walk drops from 12,403 to 389 files.
+- **Fixed** the CMD language server ignoring `msc-adams.linter.macroIgnorePaths` / `udeIgnorePaths` for its reference index. The startup walk that powers Go to Definition and Find All References (`_collect_cmd_files`) only skipped the built-in folders (`.git`, `node_modules`, ...), so a repo with many git worktrees under `.worktrees/` re-indexed every copy before answering any request (hover stuck on "Loading"). The walk now honours both ignore settings and prunes folders a trailing-`*` pattern covers (e.g. `.worktrees/*`) instead of descending into them; a folder pattern in either setting hides that folder from Go to Definition / Find All References, while file-level patterns apply per type (`macroIgnorePaths` to `.mac`, `udeIgnorePaths` to `.cmd`). Measured on a repo with 45 worktrees and `.worktrees/*` in both settings: the index walk drops from 12,403 to 389 files.
 
 ## 2.3.1 (July 22nd 2026)
 

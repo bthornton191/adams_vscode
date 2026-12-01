@@ -755,9 +755,13 @@ def _collect_cmd_files(roots):
     which fnmatch each file's relative path:
 
     * a directory is pruned during the walk (never descended into) when a
-      pattern from either list matches its contents form ``"<rel>/"``. With
-      fnmatch's ``*`` matching ``/``, that is exactly when the pattern would
-      exclude every file under it (e.g. ``.worktrees/*``, ``gen/**``);
+      pattern ending in ``*`` from either list matches its contents form
+      ``"<rel>/"`` (e.g. ``.worktrees/*``, ``gen/**``). Only trailing-``*``
+      patterns prune: for those, matching ``"<rel>/"`` implies matching every
+      ``"<rel>/<anything>"`` (fnmatch's ``*`` also matches ``/``), so pruning
+      never drops a file the scanners would keep. Either list prunes folders,
+      so a folder pattern in one setting hides the whole folder (``.cmd`` and
+      ``.mac``) from Go to Definition / Find All References;
     * a file is skipped when it matches its own list only: macro patterns
       drop ``.mac`` files, UDE patterns drop ``.cmd`` files.
     """
@@ -766,8 +770,7 @@ def _collect_cmd_files(roots):
 
     macro_ign = _norm(_macro_ignore_patterns)
     ude_ign = _norm(_ude_ignore_patterns)
-    # A pattern ending in "/" matches no file path, so it never excludes files.
-    dir_ign = [p for p in macro_ign + ude_ign if not p.endswith("/")]
+    dir_ign = [p for p in macro_ign + ude_ign if p.endswith("*")]
     file_ign = {".mac": macro_ign, ".cmd": ude_ign}
 
     results = []
