@@ -1,6 +1,7 @@
 # Changelog
 
 - [Changelog](#changelog)
+  - [2.5.1 (December 1st 2026)](#251-december-1st-2026)
   - [2.5.0 (December 1st 2026)](#250-december-1st-2026)
   - [2.4.1 (August 25th 2026)](#241-august-25th-2026)
   - [2.4.0 (August 24th 2026)](#240-august-24th-2026)
@@ -86,6 +87,10 @@
     - [Snippets](#snippets)
     - [Improvements to the Adams View Python stub files](#improvements-to-the-adams-view-python-stub-files)
     - [Improvements to Debugger](#improvements-to-debugger)
+
+## 2.5.1 (December 1st 2026)
+
+- **Fixed** the Marketplace rejected 2.5.0 because the extension icon (`images/adams.png`, 1228x1225) exceeded its 1024x1024 limit. The icon is now 512x512. 2.5.0 was never published; 2.5.1 is its first Marketplace release.
 
 ## 2.5.0 (December 1st 2026)
 
