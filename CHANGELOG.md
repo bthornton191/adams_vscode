@@ -1,6 +1,8 @@
 # Changelog
 
 - [Changelog](#changelog)
+  - [2.4.1 (August 25th 2026)](#241-august-25th-2026)
+  - [2.4.0 (August 24th 2026)](#240-august-24th-2026)
   - [2.3.1 (July 22nd 2026)](#231-july-22nd-2026)
   - [2.3.0 (July 22nd 2026)](#230-july-22nd-2026)
   - [2.2.4 (June 24th 2026)](#224-june-24th-2026)
@@ -91,6 +93,18 @@
 - **Changed** the CMD language server to scan the workspace (reference index, macros, UDEs) on a background thread, so hover, Go to Definition and diagnostics are answered immediately at startup; the macro/UDE registries are installed first (open documents re-linted, so no lasting false `E001 Unknown command`), then the reference index, and files changed or deleted during the scan are re-synced from disk at each swap. On the same repo the first hover/definition answer now arrives 0.6 s after start instead of 45-51 s, the macro registry is live after ~3-4 s and the full background scan completes in ~15 s.
 - **Fixed** deleting a closed UDE definition file left its UDEs registered (and, on Windows, its Go to Definition / Find All References entries in place) until restart; the file watcher's delete handling now clears macros, UDEs and both reference indexes.
 - **Fixed** turning `msc-adams.linter.scanWorkspaceMacros` on at runtime loaded workspace macros but not workspace UDEs.
+
+## 2.4.1 (August 25th 2026)
+
+- **Fixed** The "Build Locally" and publish tasks failed with `'vsce' is not recognized` / `Unknown command: "vsce"`. VS Code shell tasks do not add `node_modules/.bin` to `PATH`, so bare `vsce` resolved to nothing (or, via `npx`, to the deprecated global `vsce@2.15.0` with an incompatible CLI). The `tasks.json` commands now invoke the project-local `@vscode/vsce` via `npx --no-install vsce`.
+- **Fixed** `vscode:prepublish` ran `npm ci --omit=dev`, which deleted the local `@vscode/vsce` toolchain (a devDependency) mid-package; vsce then aborted with `Cannot find package '@secretlint/node'`. Changed the prepublish step to `npm ci` (full, reproducible install) — vsce's built-in `npm ls --production` filtering already excludes devDependencies from the VSIX, so no dev deps leak in and the required production deps (`@vscode/extension-telemetry`, `vscode-languageclient`) are still included.
+
+## 2.4.0 (August 24th 2026)
+
+- **Added** "Run in Adams Solver" and "Debug in Adams Solver" explorer context-menu commands for `.acf` files (Windows-only). "Run in Adams Solver" launches `mdi.bat ru-s <acf>` in a visible Adams terminal. "Debug in Adams Solver" launches the solver through Adams' own debug path (`mdi.bat ru-user <dll> <acf>`) in a hidden Adams terminal so Adams sets up the full runtime environment (PATH, license, memory model); it intercepts Adams' debugger launch (a bare `devenv` invocation) by prepending a generated `devenv.bat` shim to `PATH`, which starts `solver.exe` **paused** (via the solver's `-pause` flag), then attaches the `cppvsdbg` (C/C++) debugger to the paused process and releases it. Holding the solver paused makes the attach race-free (an earlier PID-snapshot approach could not attach in time because the solver for small models exits in tens of milliseconds). Breakpoints in user subroutine source (GFOSUB, VFOSUB, SFOSUB, etc.) are hit as the solver reaches them.
+  - Requires a **debug-built** user library — a `.pdb` beside the `.dll`, which is what triggers Adams' debug-launch path. The extension auto-detects a `.dll` with a matching `.pdb` next to the `.acf` (prompting if several exist); a specific DLL can be set via `msc-adams.solver.userLib`.
+  - On failure to start the solver, the otherwise-hidden Adams terminal is revealed for diagnostics.
+  - **Note on `ms-vscode.cpptools`:** it is intentionally **not** declared as an `extensionDependency`. The `cppvsdbg` debugger it provides is only needed by the "Debug in Adams Solver" path, which most users will never use, and cpptools is a large (~100 MB) install. Requiring it up front would burden every user for a rarely-used feature, so it is instead checked at runtime and installed on demand only when solver debugging is first invoked.
 
 ## 2.3.1 (July 22nd 2026)
 

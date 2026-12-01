@@ -18,6 +18,10 @@
     - [Run selection in Adams View (*works for both CMD and Python files*)](#run-selection-in-adams-view-works-for-both-cmd-and-python-files)
     - [Run File in Adams View (*works for both CMD and Python files*)](#run-file-in-adams-view-works-for-both-cmd-and-python-files)
   - [Open Adams View From Explorer](#open-adams-view-from-explorer)
+  - [Run and Debug in Adams Solver](#run-and-debug-in-adams-solver)
+    - [Run in Adams Solver](#run-in-adams-solver)
+    - [Debug in Adams Solver](#debug-in-adams-solver)
+      - [Steps to debug a solver subroutine](#steps-to-debug-a-solver-subroutine)
   - [Snippets](#snippets)
   - [CMD Linter](#cmd-linter)
     - [Macro Scanning](#macro-scanning)
@@ -98,6 +102,56 @@ You can debug python scripts in Adams View using the [Python Extension](https://
 * Open a .cmd model file in Adams View from the Explorer by right clicking and selecting **Open In View**
   ![Example of opening adams view in a directory](https://github.com/bthornton191/adams_vscode/raw/HEAD/doc/open_in_view.gif)
 
+## Run and Debug in Adams Solver
+
+Right-click an `.acf` file in the Explorer to run it through the standalone Adams Solver, or to
+launch it under the debugger and step through your compiled user subroutines.
+
+> **Note:** These features are **Windows-only** and require the `msc-adams.adamsLaunchCommand`
+> setting to point at your `mdi.bat`. The `.adm` and any user subroutine `.dll` referenced by the
+> `.acf` must be in the same directory as the `.acf`.
+
+### Run in Adams Solver
+Right-click an `.acf` file → **Run in Adams Solver**. This launches
+`mdi.bat ru-s <acf>` in a visible Adams terminal so you can watch the solver output and
+inspect it after the run completes.
+
+### Debug in Adams Solver
+Right-click an `.acf` file → **Debug in Adams Solver**. This launches the solver through Adams' own
+debug path in a hidden Adams terminal (so Adams sets up the full environment — PATH, license, memory
+model), starts the solver **paused** before the simulation runs, attaches the native (C/C++)
+debugger to the paused process, then releases it. Because the solver is held paused, the debugger
+attaches reliably (no race), and breakpoints in your user subroutine source (GFOSUB, VFOSUB, SFOSUB,
+etc.) are hit as soon as the solver reaches them.
+
+> **Requires a debug-built user library.** A `.pdb` file must sit next to your subroutine `.dll`
+> (i.e. the DLL was built with debug info) — this is what triggers Adams' debug-launch path and lets
+> breakpoints bind. By default the extension auto-detects a `.dll` with a matching `.pdb` next to the
+> `.acf`; you can also set `msc-adams.solver.userLib` to point at a specific DLL.
+
+> **Requires the C/C++ extension.** Solver subroutines are compiled native code, so debugging uses
+> the `cppvsdbg` debugger provided by the
+> [C/C++ extension (`ms-vscode.cpptools`)](https://marketplace.visualstudio.com/items?itemName=ms-vscode.cpptools).
+> This extension is **not** bundled as a dependency (it is large and most users never debug
+> subroutines), so the first time you use **Debug in Adams Solver** you will be prompted to install
+> it if it is not already present.
+
+#### Steps to debug a solver subroutine
+1. Build your user subroutine into a **debug** `.dll` referenced by the model (e.g.
+   `mdi.bat cr-u y sfosub.c -n mysub.dll` in an Adams terminal). Make sure the resulting `.pdb` is
+   kept beside the `.dll`.
+2. Open the subroutine source file in Visual Studio Code and set a breakpoint **on an executable
+   line** (an assignment or a function call). Breakpoints placed on declarations, comments, or blank
+   lines cannot bind — the debugger will report "No executable code is associated with this line".
+3. Right-click the `.acf` file in the Explorer → **Debug in Adams Solver**.
+   - If more than one debug-built `.dll` is found next to the `.acf`, you will be prompted to select
+     one.
+4. When the solver reaches your subroutine, execution breaks at the breakpoint and you can step
+   through the code and inspect variables.
+
+> **Tip:** If the solver fails to start, the otherwise-hidden Adams terminal is made visible so you
+> can read the solver's error output.
+
 ## Snippets
 Snippets for common Adams CMD and Python patterns.
 
@@ -147,6 +201,7 @@ This extension contributes the following settings:
   * `msc-adams.adamsLaunchCommand`: Path to the mdi.bat file in your Adams installation.
   * `msc-adams.aviewPortNumber`: Port number for connecting to Adams View (default: `5002`).
   * `msc-adams.debugOptions`: Options passed to the Python debugger (e.g. `justMyCode`, `subProcess`).
+  * `msc-adams.solver.userLib`: Path to the user subroutine DLL for "Debug in Adams Solver". Leave empty to auto-detect a debug-built DLL (`.dll` with a matching `.pdb`) next to the `.acf`.
   * `msc-adams.showDebuggerWarning`: Show a warning when attaching the debugger to Adams View 2023+.
   * `msc-adams.runInAdams.substituteSelf`: String to replace `$_self` with when running in Adams View.
   * `msc-adams.runInAdams.substituteParams`: Substitute macro parameters with their default values.
@@ -255,6 +310,7 @@ a user defined value. The default is `.mdi`. This is useful when the macro uses 
 # Requirements
 
 - [MSC Adams](https://www.cadence.com/en_US/home/tools/msc-software/adams.html)
+- *(Optional, for "Debug in Adams Solver" only)* the [C/C++ extension (`ms-vscode.cpptools`)](https://marketplace.visualstudio.com/items?itemName=ms-vscode.cpptools). You will be prompted to install it on first use if it is missing.
 
 # Known Issues
 

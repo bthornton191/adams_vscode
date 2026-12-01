@@ -14,6 +14,7 @@ const { link_provider } = require("./link_provider.ts.js");
 const { add_adams_site_packages } = require("../src/add_adams_site_packages.ts.js");
 const { cmd_lsp_client } = require("./cmd_lsp_client.ts.js");
 const { open_adams_terminal, getAdamsTerminalOptions } = require("./open_adams_terminal.ts.js");
+const { run_solver, debug_solver } = require("./solver.ts.js");
 
 //Create output channel
 const output_channel = vscode.window.createOutputChannel("MSC Adams");
@@ -227,6 +228,14 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
             vscode.commands.registerCommand(
                 "msc_adams.openAdamsTerminal",
                 open_adams_terminal(context, output_channel, reporter),
+            ),
+            vscode.commands.registerCommand(
+                "msc_adams.runSolver",
+                run_solver(context, output_channel, reporter),
+            ),
+            vscode.commands.registerCommand(
+                "msc_adams.debugSolver",
+                debug_solver(context, output_channel, reporter),
             ),
         );
 
