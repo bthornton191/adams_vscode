@@ -752,7 +752,7 @@
         "ms-python.debugpy"
     ],
     "dependencies": {
-        "@vscode/extension-telemetry": "^0.9.7",
+        "@vscode/extension-telemetry": "^1.5.2",
         "temp": "^0.9.4",
         "vscode-languageclient": "^9.0.1"
     },

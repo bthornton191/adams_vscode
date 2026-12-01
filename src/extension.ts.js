@@ -1,6 +1,6 @@
 const path = require("path");
 const vscode = require("vscode");
-const TelemetryReporter = require("@vscode/extension-telemetry").default;
+const { create_reporter } = require("./telemetry.ts.js");
 const fs = require("fs");
 const { open_in_view } = require("./open_in_view.ts");
 const { open_view_here } = require("./open_view_here.ts.js");
@@ -19,10 +19,6 @@ const { run_solver, debug_solver } = require("./solver.ts.js");
 //Create output channel
 const output_channel = vscode.window.createOutputChannel("MSC Adams");
 
-// Connection string for Azure Application Insights
-const connectionString =
-    "InstrumentationKey=d1f9c873-6ad2-4566-8fe0-d694cda7000e;IngestionEndpoint=https://eastus-8.in.applicationinsights.azure.com/;LiveEndpoint=https://eastus.livediagnostics.monitor.azure.com/;ApplicationId=b993e79b-356a-466c-b53c-e51aa41f496a";
-
 /**
  * Runs the currently selected text in Adams View.
  *
@@ -32,8 +28,10 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     // Telemetry
     let reporter = null;
     if (enableTelemetry) {
-        reporter = new TelemetryReporter(connectionString);
-        context.subscriptions.push(reporter);
+        reporter = create_reporter(output_channel);
+        if (reporter) {
+            context.subscriptions.push(reporter);
+        }
     }
 
     const view_functions = new Map();
@@ -316,7 +314,7 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
 
     vscode.window.showInformationMessage("MSC Adams Extension Activated");
     output_channel.appendLine(`[${new Date().toLocaleTimeString()}] MSC Adams Extension Activated`);
-    if (enableTelemetry) {
+    if (reporter) {
         const config = vscode.workspace.getConfiguration("msc-adams");
         reporter.sendTelemetryEvent(
             "extension_activated",
