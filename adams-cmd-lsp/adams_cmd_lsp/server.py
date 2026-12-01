@@ -750,20 +750,48 @@ def _collect_cmd_files(roots):
 
     Skips directories in DEFAULT_IGNORE_DIRS (same set used by the macro
     scanner) so version-control folders, build artefacts, etc. are excluded.
+    Also honours the user's ``--macro-ignore-paths`` / ``--ude-ignore-paths``
+    globs (relative to each root), consistently with the macro/UDE scanners,
+    which fnmatch each file's relative path:
+
+    * a directory is pruned during the walk (never descended into) when a
+      pattern from either list matches its contents form ``"<rel>/"``. With
+      fnmatch's ``*`` matching ``/``, that is exactly when the pattern would
+      exclude every file under it (e.g. ``.worktrees/*``, ``gen/**``);
+    * a file is skipped when it matches its own list only: macro patterns
+      drop ``.mac`` files, UDE patterns drop ``.cmd`` files.
     """
+    def _norm(pats):
+        return [p.replace("\\", "/") for p in (pats or []) if p]
+
+    macro_ign = _norm(_macro_ignore_patterns)
+    ude_ign = _norm(_ude_ignore_patterns)
+    # A pattern ending in "/" matches no file path, so it never excludes files.
+    dir_ign = [p for p in macro_ign + ude_ign if not p.endswith("/")]
+    file_ign = {".mac": macro_ign, ".cmd": ude_ign}
+
     results = []
     for root in roots:
         root_path = Path(root)
         if not root_path.is_dir():
             continue
         for dirpath, dirnames, filenames in os.walk(root_path):
+            rel_dir = os.path.relpath(dirpath, root_path).replace("\\", "/")
+            rel_dir = "" if rel_dir == "." else rel_dir + "/"
             # Prune ignored directories in-place so os.walk doesn't recurse
             dirnames[:] = [
-                d for d in dirnames if d not in DEFAULT_IGNORE_DIRS
+                d for d in dirnames
+                if d not in DEFAULT_IGNORE_DIRS
+                and not any(fnmatch.fnmatch(rel_dir + d + "/", p) for p in dir_ign)
             ]
             for fname in filenames:
-                if Path(fname).suffix.lower() in _index_cmd_extensions:
-                    results.append(Path(dirpath) / fname)
+                ext = Path(fname).suffix.lower()
+                if ext not in _index_cmd_extensions:
+                    continue
+                pats = file_ign.get(ext, ())
+                if pats and any(fnmatch.fnmatch(rel_dir + fname, p) for p in pats):
+                    continue
+                results.append(Path(dirpath) / fname)
     return results
 
 

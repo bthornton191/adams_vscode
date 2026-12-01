@@ -4281,3 +4281,115 @@ def test_find_references_variable_create_definition_site(monkeypatch):
     # Line 4 is the definition, line 7 has $model.arm1_len in the eval
     assert 4 in ref_lines, f"Expected definition line 4 in refs, got {ref_lines}"
     assert 7 in ref_lines, f"Expected reference line 7 in refs, got {ref_lines}"
+
+
+# ---------------------------------------------------------------------------
+# _collect_cmd_files — the reference-index walk honours the user ignore paths
+# ---------------------------------------------------------------------------
+
+def _make_ignore_tree(root):
+    """root/real.mac, root/sub/real.cmd, root/.worktrees/a/copy.mac, root/gen/auto.cmd"""
+    (root / "sub").mkdir()
+    (root / ".worktrees" / "a").mkdir(parents=True)
+    (root / "gen").mkdir()
+    for rel in ("real.mac", "sub/real.cmd", ".worktrees/a/copy.mac", "gen/auto.cmd"):
+        (root / rel).write_text("model create model_name = m\n", encoding="utf-8")
+
+
+def _rel_names(root, paths):
+    return sorted(p.relative_to(root).as_posix() for p in paths)
+
+
+def test_collect_cmd_files_no_ignore_patterns_unchanged(tmp_path, monkeypatch):
+    """With no user ignore patterns the walk finds every .cmd/.mac outside DEFAULT_IGNORE_DIRS."""
+    _make_ignore_tree(tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", [])
+    found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
+    assert found == [".worktrees/a/copy.mac", "gen/auto.cmd", "real.mac", "sub/real.cmd"]
+
+
+def test_collect_cmd_files_honours_macro_ignore_paths(tmp_path, monkeypatch):
+    """--macro-ignore-paths '.worktrees/*' keeps the index walk out of .worktrees."""
+    _make_ignore_tree(tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [".worktrees/*"])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", [])
+    found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
+    assert ".worktrees/a/copy.mac" not in found
+    assert "real.mac" in found and "sub/real.cmd" in found
+
+
+def test_collect_cmd_files_honours_ude_ignore_paths(tmp_path, monkeypatch):
+    """--ude-ignore-paths patterns also apply (the index covers .cmd and .mac alike)."""
+    _make_ignore_tree(tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", ["gen/**"])
+    found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
+    assert "gen/auto.cmd" not in found
+    assert ".worktrees/a/copy.mac" in found
+
+
+def test_collect_cmd_files_prunes_ignored_dirs_without_descending(tmp_path, monkeypatch):
+    """An ignored directory is pruned during the walk, not filtered afterwards.
+
+    Big ignored trees (dozens of git worktrees) otherwise cost a full walk at startup.
+    """
+    _make_ignore_tree(tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [".worktrees/*"])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", [])
+    visited = []
+    real_walk = os.walk
+
+    def spy_walk(top, *a, **k):
+        for dirpath, dirnames, filenames in real_walk(top, *a, **k):
+            visited.append(os.path.relpath(dirpath, tmp_path).replace("\\", "/"))
+            yield dirpath, dirnames, filenames
+
+    monkeypatch.setattr(srv.os, "walk", spy_walk)
+    srv._collect_cmd_files([str(tmp_path)])
+    assert not any(v == ".worktrees/a" or v.startswith(".worktrees/a/") for v in visited), visited
+
+
+def test_collect_cmd_files_file_pattern_does_not_prune_dir(tmp_path, monkeypatch):
+    """A file-only pattern ('**/*_gen.cmd') drops matching files without pruning their folder."""
+    _make_ignore_tree(tmp_path)
+    (tmp_path / "sub" / "x_gen.cmd").write_text("model create model_name = m\n", encoding="utf-8")
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", ["**/*_gen.cmd"])
+    found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
+    assert "sub/x_gen.cmd" not in found
+    assert "sub/real.cmd" in found
+
+
+def test_collect_cmd_files_bare_name_pattern_does_not_prune(tmp_path, monkeypatch):
+    """A pattern naming a folder without a trailing glob ('gen') matches no file in the
+    macro/UDE scanners (they fnmatch the file's relative path), so the index must not
+    prune that folder either."""
+    _make_ignore_tree(tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", ["gen", "gen/"])
+    found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
+    assert "gen/auto.cmd" in found
+
+
+def test_collect_cmd_files_file_skips_are_per_extension(tmp_path, monkeypatch):
+    """File-level skips stay scoped: macro ignore patterns only drop .mac files and UDE
+    ignore patterns only drop .cmd files (a catch-all used to switch one scan off must not
+    empty the shared reference index of the other type)."""
+    _make_ignore_tree(tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", ["**.cmd"])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", ["**.mac"])
+    found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
+    assert found == [".worktrees/a/copy.mac", "gen/auto.cmd", "real.mac", "sub/real.cmd"]
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", ["**.mac"])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", ["**.cmd"])
+    assert srv._collect_cmd_files([str(tmp_path)]) == []
+
+
+def test_collect_cmd_files_backslash_pattern(tmp_path, monkeypatch):
+    """Windows-style patterns ('.worktrees\\*') prune the same as forward slashes."""
+    _make_ignore_tree(tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [".worktrees\\*"])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", [])
+    found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
+    assert ".worktrees/a/copy.mac" not in found

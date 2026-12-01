@@ -84,6 +84,10 @@
     - [Improvements to the Adams View Python stub files](#improvements-to-the-adams-view-python-stub-files)
     - [Improvements to Debugger](#improvements-to-debugger)
 
+## Unreleased
+
+- **Fixed** the CMD language server ignoring `msc-adams.linter.macroIgnorePaths` / `udeIgnorePaths` for its reference index. The startup walk that powers Go to Definition and Find All References (`_collect_cmd_files`) only skipped the built-in folders (`.git`, `node_modules`, ...), so a repo with many git worktrees under `.worktrees/` re-indexed every copy before answering any request (hover stuck on "Loading"). The walk now honours both ignore settings and prunes matching folders instead of descending into them. Measured on a repo with 45 worktrees and `.worktrees/*` in both settings: the index walk drops from 12,403 to 389 files.
+
 ## 2.3.1 (July 22nd 2026)
 
 - **Changed** Terminal profile renamed from "Adams CMD" to "Adams" with a red terminal icon in the terminal dropdown and tab.
