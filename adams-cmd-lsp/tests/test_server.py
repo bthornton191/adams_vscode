@@ -4999,3 +4999,120 @@ def test_back_to_back_scans_reset_dirty_set(tmp_path, monkeypatch, scan_state):
     release2.set()
     assert srv.wait_for_workspace_scan(timeout=10)
     assert srv._scan_dirty is None
+
+
+
+# ---------------------------------------------------------------------------
+# Closing a file that was deleted while open removes its entries (no ghosts)
+# ---------------------------------------------------------------------------
+
+def _open_close_env(monkeypatch, tmp_path):
+    server, open_doc = _scan_env(monkeypatch, tmp_path)
+
+    def close_doc(path):
+        server.workspace.text_documents.pop(path.as_uri(), None)  # pygls removes it first
+        srv.did_close(types.DidCloseTextDocumentParams(
+            text_document=types.TextDocumentIdentifier(uri=path.as_uri())))
+
+    monkeypatch.setattr(server, "text_document_publish_diagnostics", lambda p: None, raising=False)
+    return server, open_doc, close_doc
+
+
+_GHOST_MAC = "!USER_ENTERED_COMMAND cdm b\npart create rigid_body name_and_position part_name = .m.ghost\n"
+
+
+def _assert_no_ghost(path):
+    assert not srv._macro_registry.has_command("cdm b")
+    assert srv._object_index.get_definitions(".m.ghost") == []
+    norm = os.path.normcase(str(path))
+    assert not any(os.path.normcase(f) == norm for f in srv._macro_index.all_files())
+
+
+def test_close_after_delete_while_open_removes_entries(tmp_path, monkeypatch, scan_state):
+    """Delete while open keeps entries (buffer wins); closing the buffer drops them."""
+    mac = tmp_path / "r.mac"
+    mac.write_text(_GHOST_MAC, encoding="utf-8")
+    _, open_doc, close_doc = _open_close_env(monkeypatch, tmp_path)
+    open_doc(mac, _GHOST_MAC)
+    mac.unlink()
+    srv.did_change_watched_files(_watched((mac, types.FileChangeType.Deleted)))
+    assert srv._macro_registry.has_command("cdm b")  # still open: buffer wins
+    close_doc(mac)
+    _assert_no_ghost(mac)
+
+
+def test_close_after_delete_removes_ude(tmp_path, monkeypatch, scan_state):
+    cmd = tmp_path / "defs.cmd"
+    cmd.write_text(_UDE.format("ghost_ude"), encoding="utf-8")
+    _, open_doc, close_doc = _open_close_env(monkeypatch, tmp_path)
+    open_doc(cmd, _UDE.format("ghost_ude"))
+    assert srv._ude_registry.lookup(".lib.ghost_ude") is not None
+    cmd.unlink()
+    srv.did_change_watched_files(_watched((cmd, types.FileChangeType.Deleted)))
+    close_doc(cmd)
+    assert srv._ude_registry.lookup(".lib.ghost_ude") is None
+
+
+def test_close_of_existing_file_keeps_entries(tmp_path, monkeypatch, scan_state):
+    """Closing a file that still exists on disk leaves its entries alone."""
+    mac = tmp_path / "r.mac"
+    mac.write_text(_GHOST_MAC, encoding="utf-8")
+    _, open_doc, close_doc = _open_close_env(monkeypatch, tmp_path)
+    open_doc(mac, _GHOST_MAC)
+    close_doc(mac)
+    assert srv._macro_registry.has_command("cdm b")
+
+
+def test_close_after_delete_during_blocked_scan_no_ghost_after_swap(tmp_path, monkeypatch, scan_state):
+    """Delete + close while a scan is blocked before its swaps: the swap must not bring it back."""
+    mac = tmp_path / "r.mac"
+    mac.write_text(_GHOST_MAC, encoding="utf-8")
+    _, open_doc, close_doc = _open_close_env(monkeypatch, tmp_path)
+    open_doc(mac, _GHOST_MAC)
+    started, release = _block_nth_install(monkeypatch)
+    srv._start_workspace_scan([str(tmp_path)])
+    assert started.wait(10)
+    mac.unlink()
+    srv.did_change_watched_files(_watched((mac, types.FileChangeType.Deleted)))
+    close_doc(mac)
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    _assert_no_ghost(mac)
+
+
+def test_close_after_delete_then_full_rescan_no_ghost(tmp_path, monkeypatch, scan_state):
+    """After delete + close, a later full scan does not carry a stale live entry over."""
+    mac = tmp_path / "r.mac"
+    mac.write_text(_GHOST_MAC, encoding="utf-8")
+    _, open_doc, close_doc = _open_close_env(monkeypatch, tmp_path)
+    open_doc(mac, _GHOST_MAC)
+    mac.unlink()
+    srv.did_change_watched_files(_watched((mac, types.FileChangeType.Deleted)))
+    close_doc(mac)
+    srv._start_workspace_scan([str(tmp_path)])
+    assert srv.wait_for_workspace_scan(timeout=10)
+    _assert_no_ghost(mac)
+
+
+@pytest.mark.parametrize("rel", [".worktrees/a/w.mac", "notes/x.txt.mac.bak"])
+def test_watched_changed_event_respects_patterns_and_ignores(tmp_path, monkeypatch, scan_state, rel):
+    """Outside a scan, Created/Changed go through the same match/ignore rules as did_save."""
+    p = tmp_path / rel
+    p.parent.mkdir(parents=True)
+    p.write_text("!USER_ENTERED_COMMAND cdm should_not_register\n", encoding="utf-8")
+    _scan_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [".worktrees/*"])
+    srv.did_change_watched_files(_watched((p, types.FileChangeType.Changed)))
+    assert not srv._macro_registry.has_command("cdm should_not_register")
+
+
+def test_watched_changed_event_refreshes_ude(tmp_path, monkeypatch, scan_state):
+    """A Changed event on a UDE .cmd updates the UDE registry too."""
+    cmd = tmp_path / "defs.cmd"
+    cmd.write_text(_UDE.format("w_old"), encoding="utf-8")
+    _scan_env(monkeypatch, tmp_path)
+    srv._refresh_ude_file(cmd.as_uri(), cmd.read_text(encoding="utf-8"))
+    cmd.write_text(_UDE.format("w_new"), encoding="utf-8")
+    srv.did_change_watched_files(_watched((cmd, types.FileChangeType.Changed)))
+    assert srv._ude_registry.lookup(".lib.w_new") is not None
+    assert srv._ude_registry.lookup(".lib.w_old") is None

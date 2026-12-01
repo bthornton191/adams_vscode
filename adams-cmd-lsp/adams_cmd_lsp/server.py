@@ -727,6 +727,15 @@ def did_close(params: types.DidCloseTextDocumentParams):
         types.PublishDiagnosticsParams(uri=params.text_document.uri, diagnostics=[])
     )
     _doc_cache.pop(params.text_document.uri, None)
+    # A file deleted while open kept its entries ("open buffer wins"); once the
+    # buffer closes, drop them so no ghost survives (or is carried over by a
+    # later scan). Mark it dirty so an in-flight scan's swap drops it too.
+    path = _uri_to_path(params.text_document.uri)
+    if path and not os.path.exists(path):
+        _mark_scan_dirty(path)
+        _forget_file(path)
+        for uri, doc in _open_documents():
+            _validate_document(uri, doc.source)
 
 
 @server.feature(types.TEXT_DOCUMENT_DID_SAVE)
@@ -2444,18 +2453,28 @@ def did_change_watched_files(params: types.DidChangeWatchedFilesParams):
             _object_index.remove_file(path)
             changed = True
         else:
-            # Created or Changed — remove any stale entry then re-parse.
-            _macro_registry.unregister_by_file(path)
+            # Created or Changed — re-parse through the same pattern/ignore rules
+            # as did_save and the scan; unregister when the file no longer counts.
             _object_index.remove_file(path)
             changed = True
             try:
                 text = Path(path).read_text(encoding="utf-8", errors="replace")
             except OSError:
+                _macro_registry.unregister_by_file(path)
                 continue
-            macro_def = parse_macro_file(text, source_file=path)
-            if macro_def is not None:
-                _macro_registry.register(macro_def)
-                _macro_registry._record_mtime(path)
+            uri = _path_to_uri(path)
+            try:
+                if _refresh_macro_file(uri, text):
+                    _macro_registry._record_mtime(path)
+                else:
+                    _macro_registry.unregister_by_file(path)
+                if _ude_registry is not None and not _refresh_ude_file(uri, text):
+                    try:
+                        _ude_registry.unregister_by_file(str(Path(path).resolve()))
+                    except OSError:
+                        pass
+            except Exception:  # noqa: BLE001
+                pass
             # Also refresh the object index for this file
             if _schema is not None:
                 try:
@@ -2602,9 +2621,30 @@ def wait_for_workspace_scan(timeout=None) -> bool:
 
 
 def _open_documents():
-    workspace = getattr(server, "workspace", None)
+    try:
+        workspace = getattr(server, "workspace", None)
+    except RuntimeError:  # pygls: not initialized yet
+        return []
     docs = getattr(workspace, "text_documents", None) if workspace else None
     return list(docs.items()) if docs else []
+
+
+def _forget_file(path):
+    """Remove every registry/index entry contributed by *path* (keys normalised)."""
+    norm = _norm_path(path)
+    if _macro_registry is not None:
+        _macro_registry.unregister_by_file(path)
+    if _ude_registry is not None:
+        try:
+            _ude_registry.unregister_by_file(str(Path(path).resolve()))
+        except OSError:
+            pass
+        _ude_registry.unregister_by_file(path)
+    for key in [k for k in _macro_index.all_files() if _norm_path(k) == norm]:
+        _macro_index.remove_file(key)
+    obj_keys = set(_object_index._defs_by_file) | set(_object_index._refs_by_file)
+    for key in [k for k in obj_keys if _norm_path(k) == norm]:
+        _object_index.remove_file(key)
 
 
 def _open_documents_by_path():
