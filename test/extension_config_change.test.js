@@ -11,9 +11,12 @@ function asAbsolutePath(relativePath) {
     return path.join(path.dirname(vscode.workspace.workspaceFolders[0].uri.fsPath), relativePath);
 }
 
-// Define module-level context object with subscriptions array
+// Define module-level context object with subscriptions array.
+// extensionPath is the repo root: activate() starts the CMD language server,
+// which builds its script path from it.
 const context = {
     asAbsolutePath,
+    extensionPath: path.dirname(vscode.workspace.workspaceFolders[0].uri.fsPath),
     subscriptions: [],
 };
 

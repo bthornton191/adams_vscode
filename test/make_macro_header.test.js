@@ -38,11 +38,37 @@ suite("make_macro_header", () => {
 
     test("should send telemetry when reporter is provided", () => {
         const reporter = makeMockReporter();
+        // Earlier suites can leave an editor open in the test host, so compare
+        // against the real editor state rather than assuming none is active.
+        const expected_editor_active = String(!!vscode.window.activeTextEditor);
 
         make_macro_header(reporter)();
 
         assert.strictEqual(reporter.calls.telemetry.length, 1);
         assert.strictEqual(reporter.calls.telemetry[0][0], "make_macro_header");
+        assert.strictEqual(
+            reporter.calls.telemetry[0][1].editor_active,
+            expected_editor_active,
+        );
+    });
+
+    test("reports editor_active 'true' when an editor is open", async () => {
+        const doc = await vscode.workspace.openTextDocument({ content: "", language: "adams_cmd" });
+        await vscode.window.showTextDocument(doc);
+        const reporter = makeMockReporter();
+
+        make_macro_header(reporter)();
+
+        assert.strictEqual(reporter.calls.telemetry[0][1].editor_active, "true");
+    });
+
+    test("reports editor_active 'false' when no editor is open", async () => {
+        // executeCommand is stubbed in setup(); use the real one to close editors.
+        await originalExecuteCommand("workbench.action.closeAllEditors");
+        const reporter = makeMockReporter();
+
+        make_macro_header(reporter)();
+
         assert.strictEqual(reporter.calls.telemetry[0][1].editor_active, "false");
     });
 
