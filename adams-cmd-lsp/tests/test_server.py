@@ -2406,8 +2406,10 @@ def test_on_initialized_calls_build_index_exactly_once_scan_disabled(tmp_path, m
     monkeypatch.setattr(srv, "_macro_patterns", ["**/*.mac"])
     monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
     monkeypatch.setattr(srv, "_workspace_roots", [])
+    monkeypatch.setattr(srv, "_background_scans", True)  # as in the real server
 
     srv.on_initialized(types.InitializedParams())
+    assert srv.wait_for_workspace_scan(timeout=10)
 
     assert len(call_count) == 1, (
         f"_build_index_for_workspace should be called exactly once, got {len(call_count)}"
@@ -2434,8 +2436,10 @@ def test_on_initialized_calls_build_index_exactly_once_scan_enabled(tmp_path, mo
     monkeypatch.setattr(srv, "_macro_patterns", ["**/*.mac"])
     monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
     monkeypatch.setattr(srv, "_workspace_roots", [])
+    monkeypatch.setattr(srv, "_background_scans", True)  # as in the real server
 
     srv.on_initialized(types.InitializedParams())
+    assert srv.wait_for_workspace_scan(timeout=10)
 
     assert len(call_count) == 1, (
         f"_build_index_for_workspace should be called exactly once, got {len(call_count)}"
@@ -4393,3 +4397,188 @@ def test_collect_cmd_files_backslash_pattern(tmp_path, monkeypatch):
     monkeypatch.setattr(srv, "_ude_ignore_patterns", [])
     found = _rel_names(tmp_path, srv._collect_cmd_files([str(tmp_path)]))
     assert ".worktrees/a/copy.mac" not in found
+
+
+# ---------------------------------------------------------------------------
+# Background workspace scan — startup must not block request handlers
+# ---------------------------------------------------------------------------
+
+def _make_scan_server(workspace_path, docs=None, logs=None):
+    """Mock server: one workspace folder, optional open documents, captured log messages."""
+    import types as python_types
+    from pathlib import Path
+    folder = python_types.SimpleNamespace(uri=Path(workspace_path).as_uri())
+    text_docs = {u: python_types.SimpleNamespace(source=t) for u, t in (docs or {}).items()}
+    ws = python_types.SimpleNamespace(folders={"workspace": folder}, text_documents=text_docs)
+    sink = logs if logs is not None else []
+    return python_types.SimpleNamespace(
+        workspace=ws, window_log_message=lambda params: sink.append(params.message)
+    )
+
+
+@pytest.fixture
+def scan_state(monkeypatch):
+    """Isolate every global the workspace scan reads or swaps."""
+    from adams_cmd_lsp.macros import MacroRegistry
+    from adams_cmd_lsp.ude import UdeRegistry
+    from adams_cmd_lsp.references import MacroIndex
+    from adams_cmd_lsp.object_index import ObjectIndex
+    monkeypatch.setattr(srv, "_schema", Schema.load())
+    monkeypatch.setattr(srv, "_macro_registry", MacroRegistry())
+    monkeypatch.setattr(srv, "_ude_registry", UdeRegistry())
+    monkeypatch.setattr(srv, "_macro_index", MacroIndex())
+    monkeypatch.setattr(srv, "_object_index", ObjectIndex())
+    monkeypatch.setattr(srv, "_scan_workspace_macros", True)
+    monkeypatch.setattr(srv, "_macro_patterns", ["**/*.mac"])
+    monkeypatch.setattr(srv, "_macro_ignore_patterns", [])
+    monkeypatch.setattr(srv, "_ude_patterns", ["**/*.cmd"])
+    monkeypatch.setattr(srv, "_ude_ignore_patterns", [])
+    monkeypatch.setattr(srv, "_workspace_roots", [])
+    monkeypatch.setattr(srv, "_main_loop", None)
+    monkeypatch.setattr(srv, "_background_scans", False)
+    yield
+    assert srv.wait_for_workspace_scan(timeout=10), "scan thread left running"
+
+
+def test_background_scans_off_by_default_for_library_use():
+    """Importing the server (tests, scripts) scans inline; main() opts into the thread."""
+    import inspect
+    import re
+    src = inspect.getsource(srv)
+    assert re.search(r"^_background_scans = False\b", src, re.M)
+    assert "_background_scans = True" in inspect.getsource(srv.main)
+
+
+def test_on_initialized_returns_before_background_scan_finishes(tmp_path, monkeypatch, scan_state):
+    """With background scans on, on_initialized returns at once; the index builds off-thread."""
+    import threading
+    release = threading.Event()
+    started = threading.Event()
+    calls = []
+
+    def slow_build(paths):
+        started.set()
+        release.wait(10)
+        calls.append(threading.current_thread().name)
+
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path))
+    monkeypatch.setattr(srv, "_build_index_for_workspace", slow_build)
+    monkeypatch.setattr(srv, "_background_scans", True)
+
+    srv.on_initialized(types.InitializedParams())
+    assert started.wait(5), "scan thread never started"
+    assert calls == [], "on_initialized must not wait for the index"
+    release.set()
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert len(calls) == 1 and calls[0] != threading.main_thread().name
+
+
+def test_workspace_scans_are_serialized(tmp_path, monkeypatch, scan_state):
+    """A second scan (e.g. a settings change) waits for the running one instead of racing it."""
+    import threading
+    import time
+    active = [0]
+    peak = [0]
+    lock = threading.Lock()
+
+    def tracking_build(paths):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        time.sleep(0.2)
+        with lock:
+            active[0] -= 1
+
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path))
+    monkeypatch.setattr(srv, "_build_index_for_workspace", tracking_build)
+    monkeypatch.setattr(srv, "_background_scans", True)
+    srv._start_workspace_scan([str(tmp_path)])
+    srv._start_workspace_scan([str(tmp_path)])
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert peak[0] == 1
+
+
+def test_macro_scan_swaps_in_fresh_registry_and_keeps_live_entries(tmp_path, monkeypatch, scan_state):
+    """The scan builds a new registry off-thread and swaps it in (handlers never see a
+    half-filled dict), keeping macros registered before the scan from other sources."""
+    from adams_cmd_lsp.macros import MacroDefinition
+    (tmp_path / "tool.mac").write_text("!USER_ENTERED_COMMAND cdm disk_tool\n", encoding="utf-8")
+    live = srv._macro_registry
+    live.register(MacroDefinition(command="cli macro", parameters={}, source_file="C:/elsewhere/cli.mac"))
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path))
+
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+
+    assert srv._macro_registry is not live, "registry must be swapped, not mutated in place"
+    assert srv._macro_registry.has_command("cdm disk_tool")
+    assert srv._macro_registry.has_command("cli macro")
+
+
+def test_scan_reapplies_open_buffers_and_revalidates(tmp_path, monkeypatch, scan_state):
+    """Open documents win over disk after the swap, and every open document is re-linted
+    so early false E001s (incomplete registry) are corrected."""
+    (tmp_path / "m").mkdir()  # _refresh_macro_file fnmatches '**/*.mac': needs a folder
+    mac = tmp_path / "m" / "tool.mac"
+    mac.write_text("!USER_ENTERED_COMMAND cdm disk_name\n", encoding="utf-8")
+    uri = mac.as_uri()
+    other = "file:///C:/x/other.cmd"
+    docs = {uri: "!USER_ENTERED_COMMAND cdm buffer_name\n", other: "cdm buffer_name\n"}
+    validated = []
+    monkeypatch.setattr(srv, "_validate_document", lambda u, t: validated.append(u))
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path, docs))
+    monkeypatch.setattr(srv, "_workspace_roots", [str(tmp_path)])
+
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+
+    assert srv._macro_registry.has_command("cdm buffer_name")
+    assert not srv._macro_registry.has_command("cdm disk_name")
+    assert set(validated) == {uri, other}
+
+
+def test_index_swap_keeps_files_indexed_meanwhile(tmp_path, monkeypatch, scan_state):
+    """The reference index is rebuilt into fresh objects and swapped; entries for files
+    the walk did not cover (e.g. an open document outside the workspace) survive."""
+    (tmp_path / "a.cmd").write_text("part create rigid_body name_and_position part_name = .m.p1\n",
+                                    encoding="utf-8")
+    outside = "C:/elsewhere/out.cmd"
+    srv._object_index.update_file(outside, [], [])
+    srv._macro_index.update_file(outside, [])
+    old_obj, old_mac = srv._object_index, srv._macro_index
+    monkeypatch.setattr(srv, "server", _make_scan_server(tmp_path))
+
+    srv._build_index_for_workspace([str(tmp_path)])
+
+    assert srv._object_index is not old_obj and srv._macro_index is not old_mac
+    assert outside in srv._object_index._defs_by_file
+    assert outside in srv._macro_index._refs_by_file
+    assert srv._object_index.get_definitions(".m.p1")
+
+
+def test_scan_results_are_installed_on_the_event_loop_thread(tmp_path, monkeypatch, scan_state):
+    """Swaps, log messages and diagnostics run on the server's loop thread, never on the
+    scan thread, so handlers can't observe a registry mid-change and stdout isn't shared."""
+    import asyncio
+    import threading
+    loop = asyncio.new_event_loop()
+    t = threading.Thread(target=loop.run_forever, name="fake-pygls-loop", daemon=True)
+    t.start()
+    try:
+        seen = []
+        monkeypatch.setattr(srv, "_main_loop", loop)
+        assert srv._run_on_main(lambda: seen.append(threading.current_thread().name) or 7) == 7
+        assert seen == ["fake-pygls-loop"]
+
+        logs_threads = []
+        server = _make_scan_server(tmp_path)
+        server.window_log_message = lambda p: logs_threads.append(threading.current_thread().name)
+        monkeypatch.setattr(srv, "server", server)
+        monkeypatch.setattr(srv, "_background_scans", True)
+        (tmp_path / "t.mac").write_text("!USER_ENTERED_COMMAND cdm t\n", encoding="utf-8")
+        srv._start_workspace_scan([str(tmp_path)])
+        assert srv.wait_for_workspace_scan(timeout=20)
+        assert logs_threads and set(logs_threads) == {"fake-pygls-loop"}
+        assert srv._macro_registry.has_command("cdm t")
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(5)
+        loop.close()

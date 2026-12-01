@@ -112,6 +112,22 @@ class ObjectIndex:
             for key in self._index_keys(r.name):
                 self._files_by_ref_name.setdefault(key, set()).add(file_path)
 
+    def absorb_missing_files(self, other: "ObjectIndex") -> None:
+        """Copy *other*'s entries (and mtimes) for files this index has none for.
+
+        Used when a freshly built index replaces a live one: files indexed in
+        the live one meanwhile (e.g. opened documents outside the walk) survive.
+        """
+        paths = set(other._defs_by_file) | set(other._refs_by_file)
+        for path in paths:
+            if path in self._defs_by_file or path in self._refs_by_file:
+                continue
+            self.update_file(
+                path, other._defs_by_file.get(path, []), other._refs_by_file.get(path, [])
+            )
+            if path in other._mtimes:
+                self._mtimes[path] = other._mtimes[path]
+
     def remove_file(self, file_path: str) -> None:
         """Remove all index entries contributed by *file_path*."""
         old_defs = self._defs_by_file.pop(file_path, [])
