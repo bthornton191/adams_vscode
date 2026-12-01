@@ -19,7 +19,7 @@ suite("telemetry", () => {
         assert.ok(connection_string.includes("ApplicationId=b993e79b-356a-466c-b53c-e51aa41f496a"));
     });
 
-    test("creates a real reporter with the reporter API used by the extension", () => {
+    test("creates a real reporter with the reporter API used by the extension", async () => {
         const reporter = create_reporter();
         try {
             assert.ok(reporter instanceof TelemetryReporter);
@@ -28,7 +28,8 @@ suite("telemetry", () => {
             assert.strictEqual(typeof reporter.dispose, "function");
         } finally {
             if (reporter) {
-                reporter.dispose();
+                // dispose() is async in 1.x; await it so a rejection fails this test.
+                await reporter.dispose();
             }
         }
     });
