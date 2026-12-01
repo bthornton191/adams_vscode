@@ -1329,3 +1329,30 @@ def test_scan_macro_globs_root_level_file_with_double_star(tmp_path):
     """'**' matches zero folders: '**/*.mac' still finds a root-level file."""
     (tmp_path / "a.mac").write_text("x\n", encoding="utf-8")
     assert [p.name for p in scan_macro_globs(str(tmp_path), patterns=["**/*.mac"])] == ["a.mac"]
+
+
+
+# ---------------------------------------------------------------------------
+# glob_match — single-path test with the scanner's pathlib-style semantics
+# ---------------------------------------------------------------------------
+
+from adams_cmd_lsp.macros import glob_match  # noqa: E402
+
+
+@pytest.mark.parametrize("pattern", _PARITY_PATTERNS)
+def test_glob_match_agrees_with_pathlib(glob_tree, pattern):
+    """glob_match(rel, pattern) is True exactly for the files Path.glob(pattern) returns."""
+    expected = _rel_set(glob_tree, (p for p in glob_tree.glob(pattern) if p.is_file()))
+    for rel in _GLOB_TREE:
+        assert glob_match(rel, pattern) is (rel.lower() in expected), (rel, pattern)
+
+
+@pytest.mark.parametrize("rel,pattern,hit", [
+    ("root.mac", "**/*.mac", True), ("a/b/c.mac", "**/*.mac", True),
+    ("macros/a.mac", "macros/**/*.mac", True), ("macros/x/a.mac", "macros/**/*.mac", True),
+    ("other/a.mac", "macros/**/*.mac", False), ("root.cmd", "**/*.cmd", True),
+    ("sub\\b.mac", "sub/*.mac", True), ("b.mac", "sub/*.mac", False),
+])
+def test_glob_match_root_level_and_separators(rel, pattern, hit):
+    """'**' matches zero folders (root-level files) — fnmatch needs a literal '/'."""
+    assert glob_match(rel, pattern) is hit

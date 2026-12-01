@@ -30,7 +30,7 @@ from .object_index import ObjectIndex, index_file_objects, _resolve_command_keys
 from .macros import (
     scan_macro_files, parse_macro_file, MacroRegistry, MacroDefinition, MacroParameter,
     DEFAULT_MACRO_PATTERNS, extract_macros_from_statements,
-    is_pruned_dir,
+    is_pruned_dir, glob_match,
     _USER_ENTERED_COMMAND_RE, _COMMENT_PARAM_RE, _END_OF_PARAMETERS,
     resolve_macro_argument_name, _extract_params_from_text,
 )
@@ -909,6 +909,29 @@ def _get_command_key_at_position(text: str, line: int, uri: str):
     return None
 
 
+def _matches_scan(path: str, patterns, ignore_patterns) -> bool:
+    """True if *path* is a file the workspace scan with *patterns* would pick up.
+
+    Uses the scanner's pathlib-style matching (``**/*.mac`` matches root-level
+    files) and respects the ignore settings and folder pruning the same way.
+    """
+    ign = [p.replace("\\", "/") for p in (ignore_patterns or []) if p]
+    for root in _workspace_roots:
+        try:
+            rel = Path(path).relative_to(root).as_posix()
+        except (ValueError, Exception):  # noqa: BLE001
+            continue
+        if not any(glob_match(rel, pat) for pat in patterns):
+            continue
+        parts = rel.split("/")[:-1]
+        if any(is_pruned_dir(d, "/".join(parts[:i + 1]), ign) for i, d in enumerate(parts)):
+            return False
+        if any(fnmatch.fnmatch(rel, p) for p in ign):
+            return False
+        return True
+    return False
+
+
 def _refresh_macro_file(uri: str, text: str) -> bool:
     """Re-parse *uri* and update _macro_registry if it matches a macro pattern.
 
@@ -928,15 +951,7 @@ def _refresh_macro_file(uri: str, text: str) -> bool:
     # against the full glob pattern (e.g. "macros/*" must NOT match a file
     # outside the macros/ directory). Fall back to filename-only matching for
     # patterns whose last component is not the bare wildcard "*".
-    matched = False
-    for root in _workspace_roots:
-        try:
-            rel = Path(path).relative_to(root).as_posix()
-            if any(fnmatch.fnmatch(rel, pat) for pat in _macro_patterns):
-                matched = True
-                break
-        except (ValueError, Exception):  # noqa: BLE001
-            continue
+    matched = _matches_scan(path, _macro_patterns, _macro_ignore_patterns)
     if not matched and not _workspace_roots:
         # No workspace roots yet (e.g. first save before INITIALIZED) — fall
         # back to filename matching, but only for patterns whose last segment
@@ -972,15 +987,7 @@ def _refresh_ude_file(uri: str, text: str) -> bool:
     if not path:
         return False
 
-    matched = False
-    for root in _workspace_roots:
-        try:
-            rel = Path(path).relative_to(root).as_posix()
-            if any(fnmatch.fnmatch(rel, pat) for pat in _ude_patterns):
-                matched = True
-                break
-        except (ValueError, Exception):  # noqa: BLE001
-            continue
+    matched = _matches_scan(path, _ude_patterns, _ude_ignore_patterns)
     if not matched and not _workspace_roots:
         filename = Path(path).name
         for pat in _ude_patterns:
@@ -2423,11 +2430,16 @@ def did_change_watched_files(params: types.DidChangeWatchedFilesParams):
         return
 
     changed = False
+    open_docs = _open_documents_by_path()
     for event in params.changes:
         path = _uri_to_path(event.uri)
         if not path:
             continue
         if event.type == types.FileChangeType.Deleted:
+            if _norm_path(path) in open_docs:
+                # Open buffer wins: the user is still editing it (same rule as the swap).
+                changed = True
+                continue
             _macro_registry.unregister_by_file(path)
             _object_index.remove_file(path)
             changed = True
@@ -2595,6 +2607,16 @@ def _open_documents():
     return list(docs.items()) if docs else []
 
 
+def _open_documents_by_path():
+    """Open buffers keyed by normalised filesystem path -> text."""
+    out = {}
+    for uri, doc in _open_documents():
+        p = _uri_to_path(uri)
+        if p:
+            out[_norm_path(p)] = doc.source
+    return out
+
+
 def _mark_scan_dirty(path):
     """Record *path* as changed while a scan is in flight (no-op otherwise)."""
     if not path:
@@ -2674,26 +2696,28 @@ def _install_scan_results(new_macros, new_udes, log_results):
                 if key not in new_udes._definitions:
                     new_udes.register(ude_def)
         _ude_registry = new_udes
-    # Files changed/deleted while the scan ran: re-sync from disk.
+    # Files changed/deleted while the scan ran: re-sync them (open buffer, else
+    # disk; dropped if deleted, ignored, or no longer matching the patterns).
+    open_by_path = _open_documents_by_path()
     for path in dirty:
-        _macro_registry.unregister_by_file(path)
-        if new_udes is not None and _ude_registry is not None:
+        text = open_by_path.get(_norm_path(path))
+        if text is None and os.path.isfile(path):
             try:
-                _ude_registry.unregister_by_file(str(Path(path).resolve()))
+                text = Path(path).read_text(encoding="utf-8", errors="replace")
             except OSError:
-                _ude_registry.unregister_by_file(path)
-        if not os.path.isfile(path):
-            continue
+                text = None
+        uri = _path_to_uri(path)
         try:
-            text = Path(path).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        try:
-            _refresh_macro_file(_path_to_uri(path), text)
-            if new_udes is not None:
-                _refresh_ude_file(_path_to_uri(path), text)
+            if text is None or not _refresh_macro_file(uri, text):
+                _macro_registry.unregister_by_file(path)
         except Exception:  # noqa: BLE001
             pass
+        if new_udes is not None and _ude_registry is not None:
+            try:
+                if text is None or not _refresh_ude_file(uri, text):
+                    _ude_registry.unregister_by_file(str(Path(path).resolve()))
+            except Exception:  # noqa: BLE001
+                pass
     open_docs = _open_documents()
     for uri, doc in open_docs:
         try:
@@ -2798,8 +2822,11 @@ def _build_index_for_workspace(workspace_paths):
         _macro_index = new_macro_index
         _object_index = new_object_index
         # Files changed/deleted while the walk ran: re-sync from disk.
+        open_by_path = _open_documents_by_path()
         for path in _scan_dirty_paths():
             norm = _norm_path(path)
+            if norm in open_by_path:
+                continue  # re-indexed from the open buffer just below
             for key in [k for k in _macro_index.all_files() if _norm_path(k) == norm]:
                 _macro_index.remove_file(key)
             obj_keys = set(_object_index._defs_by_file) | set(_object_index._refs_by_file)

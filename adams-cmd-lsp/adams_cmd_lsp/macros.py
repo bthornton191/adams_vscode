@@ -575,6 +575,77 @@ def glob_segment_to_regex(segment: str):
     return re.compile(fnmatch.translate(segment), _GLOB_FLAGS)
 
 
+def _glob_regexes(pattern: str):
+    """Split *pattern* into segments ('**' collapsed) and their compiled regexes."""
+    raw = pattern.replace("\\", "/") if os.sep == "\\" else pattern
+    segs: List[str] = []
+    for s in raw.split("/"):
+        if s in ("", "."):
+            continue
+        if not (s == "**" and segs and segs[-1] == "**"):
+            segs.append(s)
+    return segs, [None if s == "**" else glob_segment_to_regex(s) for s in segs]
+
+
+def _match_segments(parts, regexes) -> bool:
+    """Match path *parts* against segment *regexes* (None = '**', zero or more parts).
+
+    Same state machine as iter_glob_files: folders advance the states, and the
+    file (last part) matches when a state at the final segment accepts it (a
+    trailing '**' accepts any file, as in Python 3.13+ pathlib).
+    """
+    n = len(regexes)
+
+    def closure(states):
+        out = set()
+        for i in states:
+            out.add(i)
+            while i < n and regexes[i] is None:
+                i += 1
+                out.add(i)
+        return out
+
+    states = {0}
+    for part in parts[:-1]:
+        nxt = set()
+        for i in closure(states):
+            if i >= n:
+                continue
+            if regexes[i] is None:
+                nxt.add(i)
+            elif i < n - 1 and regexes[i].match(part):
+                nxt.add(i + 1)
+        if not nxt:
+            return False
+        states = nxt
+    fname = parts[-1]
+    return any(
+        i == n - 1 and (regexes[i] is None or regexes[i].match(fname))
+        for i in closure(states)
+    )
+
+
+def glob_match(rel_path: str, pattern: str) -> bool:
+    """True if the root-relative file path *rel_path* matches the glob *pattern*.
+
+    Same pathlib semantics as :func:`iter_glob_files` (``**`` matches zero or
+    more folders, so ``**/*.mac`` matches a root-level ``a.mac``; ``*`` matches
+    hidden names; case-insensitive on Windows). Use this, not ``fnmatch``,
+    whenever a single file must be tested against a scan pattern.
+    """
+    norm = pattern.replace("\\", "/") if os.sep == "\\" else pattern
+    if not norm or norm.endswith("/"):
+        return False
+    rel = rel_path.replace("\\", "/")
+    parts = [p for p in rel.split("/") if p not in ("", ".")]
+    if not parts:
+        return False
+    _segs, regexes = _glob_regexes(norm)
+    if not regexes:
+        return False
+    return _match_segments(parts, regexes)
+
+
 def is_pruned_dir(name: str, rel_dir: str, prune_patterns) -> bool:
     """True if the scanners must not descend into the folder *rel_dir* (root-relative,
     forward slashes, no trailing slash) whose last component is *name*.
