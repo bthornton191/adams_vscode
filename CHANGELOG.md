@@ -1,6 +1,7 @@
 # Changelog
 
 - [Changelog](#changelog)
+  - [2.5.0 (December 1st 2026)](#250-december-1st-2026)
   - [2.4.1 (August 25th 2026)](#241-august-25th-2026)
   - [2.4.0 (August 24th 2026)](#240-august-24th-2026)
   - [2.3.1 (July 22nd 2026)](#231-july-22nd-2026)
@@ -86,7 +87,9 @@
     - [Improvements to the Adams View Python stub files](#improvements-to-the-adams-view-python-stub-files)
     - [Improvements to Debugger](#improvements-to-debugger)
 
-## Unreleased
+## 2.5.0 (December 1st 2026)
+
+2.4.0 and 2.4.1 were never published to the Marketplace; their changes (below) ship for the first time in 2.5.0.
 
 - **Changed** upgraded `@vscode/extension-telemetry` from 0.9 to 1.5.2. 1.x removed the default export, so the reporter is now built in a new `src/telemetry.ts.js` module that imports the named `TelemetryReporter` export; if the reporter can't be constructed, the failure is logged to the MSC Adams output channel and the extension activates without telemetry instead of failing. Telemetry still goes to the same Application Insights resource and still honours VS Code's `telemetry.telemetryLevel` setting.
 - **Fixed** the CMD language server ignoring `msc-adams.linter.macroIgnorePaths` / `udeIgnorePaths` for its reference index. The startup walk that powers Go to Definition and Find All References (`_collect_cmd_files`) only skipped the built-in folders (`.git`, `node_modules`, ...), so a repo with many git worktrees under `.worktrees/` re-indexed every copy before answering any request (hover stuck on "Loading"). The walk now honours both ignore settings and prunes folders a trailing-`*` pattern covers (e.g. `.worktrees/*`) instead of descending into them; a folder pattern in either setting hides that folder from Go to Definition / Find All References, while file-level patterns apply per type (`macroIgnorePaths` to `.mac`, `udeIgnorePaths` to `.cmd`). Measured on a repo with 45 worktrees and `.worktrees/*` in both settings: the index walk drops from 12,403 to 389 files.
@@ -97,10 +100,14 @@
 
 ## 2.4.1 (August 25th 2026)
 
+*Not published separately; included in 2.5.0.*
+
 - **Fixed** The "Build Locally" and publish tasks failed with `'vsce' is not recognized` / `Unknown command: "vsce"`. VS Code shell tasks do not add `node_modules/.bin` to `PATH`, so bare `vsce` resolved to nothing (or, via `npx`, to the deprecated global `vsce@2.15.0` with an incompatible CLI). The `tasks.json` commands now invoke the project-local `@vscode/vsce` via `npx --no-install vsce`.
 - **Fixed** `vscode:prepublish` ran `npm ci --omit=dev`, which deleted the local `@vscode/vsce` toolchain (a devDependency) mid-package; vsce then aborted with `Cannot find package '@secretlint/node'`. Changed the prepublish step to `npm ci` (full, reproducible install) — vsce's built-in `npm ls --production` filtering already excludes devDependencies from the VSIX, so no dev deps leak in and the required production deps (`@vscode/extension-telemetry`, `vscode-languageclient`) are still included.
 
 ## 2.4.0 (August 24th 2026)
+
+*Not published separately; included in 2.5.0.*
 
 - **Added** "Run in Adams Solver" and "Debug in Adams Solver" explorer context-menu commands for `.acf` files (Windows-only). "Run in Adams Solver" launches `mdi.bat ru-s <acf>` in a visible Adams terminal. "Debug in Adams Solver" launches the solver through Adams' own debug path (`mdi.bat ru-user <dll> <acf>`) in a hidden Adams terminal so Adams sets up the full runtime environment (PATH, license, memory model); it intercepts Adams' debugger launch (a bare `devenv` invocation) by prepending a generated `devenv.bat` shim to `PATH`, which starts `solver.exe` **paused** (via the solver's `-pause` flag), then attaches the `cppvsdbg` (C/C++) debugger to the paused process and releases it. Holding the solver paused makes the attach race-free (an earlier PID-snapshot approach could not attach in time because the solver for small models exits in tens of milliseconds). Breakpoints in user subroutine source (GFOSUB, VFOSUB, SFOSUB, etc.) are hit as the solver reaches them.
   - Requires a **debug-built** user library — a `.pdb` beside the `.dll`, which is what triggers Adams' debug-launch path. The extension auto-detects a `.dll` with a matching `.pdb` next to the `.acf` (prompting if several exist); a specific DLL can be set via `msc-adams.solver.userLib`.
