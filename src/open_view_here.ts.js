@@ -1,8 +1,10 @@
 const vscode = require("vscode");
 const fs = require("fs");
+const { start_timer } = require("./telemetry_events.ts.js");
 
 function open_view_here(output_channel, reporter = null) {
     return (uri) => {
+        const timer = start_timer();
         const adams_launch_command = vscode.workspace
             .getConfiguration("msc-adams")
             .get("adamsLaunchCommand");
@@ -18,11 +20,9 @@ function open_view_here(output_channel, reporter = null) {
                         );
                     }
                 });
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("open_view_here", {
-                    error_type: "config_missing",
-                });
-            }
+            timer.fail(reporter, "open_view_here", "config_missing", {
+                error_type: "config_missing",
+            });
             return;
         }
 
@@ -30,12 +30,6 @@ function open_view_here(output_channel, reporter = null) {
         output_channel.appendLine(
             `[${new Date().toLocaleTimeString()}]: "${adams_launch_command}" aview ru-s i`,
         );
-        if (reporter)
-            reporter.sendTelemetryEvent("open_view_here", {
-                launch_command_configured: String(
-                    !!adams_launch_command && fs.existsSync(adams_launch_command),
-                ),
-            });
         // Launch through a hidden VS Code integrated terminal rather than
         // child_process.exec. The extension host is a GUI process with no
         // console, so exec runs `cmd /d /s /c` with piped I/O and no real
@@ -55,16 +49,18 @@ function open_view_here(output_channel, reporter = null) {
             // Do not dispose the terminal: that would kill the shell process
             // tree, potentially taking the just-launched Adams with it.
             terminal.sendText(`"${adams_launch_command}" aview ru-s i`, true);
+            timer.ok(reporter, "open_view_here", {
+                launch_command_configured: "true",
+            });
         } catch (error) {
             console.log(`error: ${error.message}`);
             output_channel.appendLine(
                 `[${new Date().toLocaleTimeString()}]: error: ${error.message}`,
             );
-            if (reporter)
-                reporter.sendTelemetryErrorEvent("open_view_here", {
-                    error_type: "terminal_error",
-                    error_message: error.message,
-                });
+            timer.fail(reporter, "open_view_here", "terminal_error", {
+                error_type: "terminal_error",
+                error_message: error.message,
+            });
         }
     };
 }

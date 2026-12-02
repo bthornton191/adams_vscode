@@ -1,0 +1,208 @@
+# Telemetry
+
+The extension reports anonymous usage and error events through
+[`@vscode/extension-telemetry`](https://github.com/microsoft/vscode-extension-telemetry)
+to an Azure Application Insights resource. Reporting honours VS Code's
+`telemetry.telemetryLevel` setting: set it to `off` (or `error`, to keep only
+error events) and the library drops events before they leave VS Code. The
+extension has no opt-out setting of its own.
+
+Event names below are as sent by the extension. In Application Insights they
+carry the prefix `savvyanalyst.msc-adams/`.
+
+**Never sent:** file paths, file contents, command text, user names, machine
+names. Failures are classified into the fixed `error_category` values listed
+per event. Two properties still carry free text: `error_message` (an exception
+message) on a few error events, and `word` on `cmd_hover_miss` (the word
+hovered). Both are kept deliberately; see the notes on each event.
+
+## Conventions (schema 2)
+
+All events go through `src/telemetry_events.ts.js`.
+
+| Property / measurement | Meaning |
+| --- | --- |
+| `schema` | Always `"2"`. Marks events sent through the helper. Also keeps `customDimensions` non-empty (see below). |
+| `outcome` | `ok` or `fail`. Command events only. |
+| `error_category` | Fixed identifier for the failure branch. Present when `outcome` is `fail`. |
+| `duration_ms` (measurement) | Milliseconds from the start of the command to the point the outcome was decided. |
+
+Success is sent as a usage event, failure as an error event, **under the same
+event name**. Split them with `outcome`. Errors sent at telemetry level `error`
+reach Azure; usage events do not, so success rates are only computable from
+users at level `all`.
+
+`duration_ms` is the time until the extension decided the outcome. For the
+launch commands (`open_view_here`, `open_in_view`, `open_adams_terminal`,
+`run_solver`) that is when the terminal was created and the command text was
+sent, **not** when Adams finished starting. For `run_file` / `run_selection` it
+is the time to build the command; it does not include Adams' reply (that is
+card "Telemetry 4/6"'s job).
+
+### Why every event carries `schema`
+
+Events sent with no properties arrived in Azure with empty `customDimensions`:
+no `common.extversion`, `common.vscodesessionid` or `common.os`. Reproduced
+2026-12-02 with VS Code 1.149.0 and `@vscode/extension-telemetry` 1.5.2:
+
+* `reporter.sendTelemetryEvent("x")` -> VS Code's telemetry logger
+  (`mixInCommonPropsAndCleanData`) sees `properties` falsy and merges the
+  `common.*` properties into the top level of the data object, next to
+  `properties: undefined`.
+* The library's App Insights client reads `data.properties` only
+  (`appInsightsClientFactory.js`, `{...commonProperties, ...data?.properties}`),
+  so the top-level `common.*` keys are dropped and the event is sent with
+  `properties: {}`.
+* `reporter.sendTelemetryEvent("x", {a: "1"})` -> `common.*` is merged inside
+  `data.properties` and survives.
+
+The same happens for `sendTelemetryErrorEvent`. Always passing at least one
+property avoids it, and `schema: "2"` is that property. `test/telemetry_events.test.js`
+pins both behaviours against the real reporter and the real VS Code logger
+(only the sender is replaced).
+
+## Command events
+
+Each is sent once per invocation. `outcome` / `error_category` / `duration_ms`
+as described above. All also carry `schema`.
+
+### `open_view_here`
+Explorer: "Open Adams View" on a folder.
+* ok: `launch_command_configured` = `"true"`.
+* fail: `error_type` (same value as `error_category`), `error_message` for
+  `terminal_error`.
+* `error_category`: `config_missing` (no / nonexistent `msc-adams.adamsLaunchCommand`),
+  `terminal_error` (creating or writing the terminal threw).
+
+### `open_in_view`
+Explorer: "Open In View" on a `.cmd` file.
+* ok: no extra properties.
+* fail: `error_type`, `error_message` for `terminal_error`.
+* `error_category`: `config_missing`, `terminal_error`.
+
+### `open_adams_terminal`
+"MSC Adams: Open Adams Terminal".
+* ok: no extra properties.
+* fail: `error_type`, `error_message` for `wrapper_write_failed` and `terminal_error`.
+* `error_category`: `config_missing`, `setup_bat_missing` (no `AdamsSetup.bat`
+  next to the launch command), `wrapper_write_failed`, `terminal_error`.
+
+### `run_solver`
+Explorer: "Run in Adams Solver" on an `.acf`.
+* ok: no extra properties.
+* fail: `error_type`, `error_message` for `terminal_error`.
+* `error_category`: `config_missing`, `terminal_error`.
+
+### `debug_solver`
+Explorer: "Debug in Adams Solver" on an `.acf`.
+* ok: sent after the solver launched and paused (handshake received) and the
+  debugger attached. No extra properties. `duration_ms` includes the wait for the
+  solver handshake (up to 120 s).
+* fail: `error_type`, `error_message` for `shim_write_failed`, `terminal_error`
+  and `attach_failed`.
+* `error_category`: `config_missing`, `cpptools_missing`, `bad_path` (`!` or `&`
+  in the acf directory), `userlib_missing`, `no_debug_dll`, `shim_write_failed`,
+  `terminal_error`, `handshake_timeout`, `attach_failed`.
+
+### `run_file`, `run_selection`
+"Run File / Selection in Adams View". Sent when the command is built, before
+Adams answers; there is no failure variant yet.
+* ok: `language` (`adams_cmd` | `python`); for `adams_cmd` also
+  `has_self_substitution` (`"true"` | `"false"`).
+
+### `sendAviewCommands` (error)
+Socket error talking to Adams' command server from Run File / Selection.
+* `error_type` = `connection`, `error_message` (the socket error string).
+  No `outcome` / `error_category` / `duration_ms` yet (card "Telemetry 4/6").
+
+### `aview_debugger_attaching`
+"Debug Python Script in Adams", just before `vscode.debug.startDebugging`.
+* `aview_version` (the year-like number parsed from the process title, `"0"` if
+  unknown), `outcome` = `ok`. Measurement `duration_ms`.
+
+### `aview_debugger_attached`
+* `aview_version`, `outcome` = `ok`. Measurement `duration_ms`.
+
+### `debugger_attach_failed` (error)
+* `aview_version`, `error_message`, `outcome` = `fail`,
+  `error_category` = `attach_failed`.
+
+### `aview_process_list_failed` (error)
+Listing `aview` processes failed.
+* `error_message`, `platform`, `outcome` = `fail`, `error_category` = `process_list_failed`.
+
+### `aview_no_processes_found`
+Usage event (not an error). No running `aview` process.
+* `outcome` = `fail`, `error_category` = `no_aview_process`. Measurement `duration_ms`.
+
+### `make_macro_header`
+* ok: `editor_active` (`"true"` | `"false"`), `outcome` = `ok`.
+* `make_macro_header_failed` (error): `error_message`, `outcome` = `fail`,
+  `error_category` = `command_failed`.
+
+### `load_stub_files`
+"MSC Adams: Load adamspy stub files". One event per setting updated.
+* ok: `config` (`analysis.extraPaths` | `analysis.autoComplete.extraPaths`).
+  Sent after the setting update succeeds.
+* fail: `config`, `error_category` = `settings_update_failed`. The error is
+  re-thrown after reporting.
+* The stub directory path that used to be sent as `path` is **no longer sent**
+  (it contains the user's home directory).
+
+### `add_adams_site_packages_to_extraPaths`, `add_adams_site_packages_to_autoComplete`
+Auto-adds Adams' `site-packages` to the Python settings. Only sent when the path
+was actually added.
+* ok: `config` (`python.analysis.extraPaths` | `python.autoComplete.extraPaths`).
+* fail: `config`, `error_category` = `settings_update_failed` (re-thrown).
+* `path` (the Adams install directory) is **no longer sent**.
+
+## Activation and resources
+
+### `extension_activated`
+* Properties: `schema_loaded`, `lsp_enabled`, `has_custom_launch_command`,
+  `auto_load_stubfiles`, `auto_load_site_packages` (all `"true"` | `"false"`).
+* Measurements: `function_doc_count`, `command_doc_count`.
+
+### `resource_load_failed` (error)
+A bundled resource could not be read at activation.
+* `resource_type` (`function_docs` | `command_definitions`), `error_message`.
+
+## Language features (per-call, high volume)
+
+These fire on every hover / completion / link scan. Card "Telemetry 3/6" replaces
+them with per-session aggregates.
+
+### `cmd_hover_provider`
+* `word`, `type` (`command` | `function`), `was_abbreviation` (`"true"` | `"false"`).
+
+### `cmd_hover_miss`
+* `word`. The hovered word is sent as is (decision 2026-12-02): it is how the
+  documentation gaps are found, and it can contain model identifiers.
+
+### `cmd_completion_provider`
+* Properties: `trigger_kind`, `completion_type` (`function` | `argument` |
+  `command` | `none`).
+* Measurements: `match_count`, `function_count`, `argument_count`, `command_count`.
+
+### `link_provider_links_found`
+* Property: `document_language`. Measurement: `link_count`.
+
+## CMD linter (language server)
+
+Converted to the helper, properties unchanged (card "Telemetry 1/6" owns their
+new properties).
+
+### `lsp_disabled`
+`msc-adams.linter.enabled` is false at start. No properties besides `schema`.
+
+### `lsp_python_path_resolved`
+* `source` (`explicit` | `python_extension` | `default`).
+
+### `lsp_started`
+Language client started. No properties besides `schema`.
+
+### `lsp_start_failed` (error)
+* `error_message`, `python_path_source`.
+
+### `lsp_restarted`
+* `reason` (`config_change`).

@@ -1,4 +1,5 @@
 const vscode = require("vscode");
+const { send_event } = require("./telemetry_events.ts.js");
 
 /**
  * Match a single token against a node's children, honouring min_prefix and
@@ -281,7 +282,8 @@ function cmd_completion_provider(
                           : command_count > 0
                             ? "command"
                             : "none";
-                reporter.sendTelemetryEvent(
+                send_event(
+                    reporter,
                     "cmd_completion_provider",
                     {
                         trigger_kind: String(context.triggerKind),

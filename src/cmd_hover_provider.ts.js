@@ -1,4 +1,5 @@
 const vscode = require("vscode");
+const { send_event } = require("./telemetry_events.ts.js");
 const { strip_argument_pairs } = require("./cmd_completion_provider.ts.js");
 
 /**
@@ -164,13 +165,11 @@ function cmd_hover_provider(
             if (matched_key !== null) {
                 const doc_text = command_docs.get(matched_key);
                 if (doc_text) {
-                    if (reporter) {
-                        reporter.sendTelemetryEvent("cmd_hover_provider", {
-                            word: matched_key,
-                            type: "command",
-                            was_abbreviation: String(matched_was_abbreviation),
-                        });
-                    }
+                    send_event(reporter, "cmd_hover_provider", {
+                        word: matched_key,
+                        type: "command",
+                        was_abbreviation: String(matched_was_abbreviation),
+                    });
                     return new vscode.Hover(new vscode.MarkdownString(doc_text), range);
                 }
                 // Command recognised but no doc file yet — don't fall through to function hover.
@@ -180,19 +179,15 @@ function cmd_hover_provider(
             // --- Function hover (fallback) ---
             if (view_functions.has(word)) {
                 const text = view_functions.get(word);
-                if (reporter) {
-                    reporter.sendTelemetryEvent("cmd_hover_provider", {
-                        word: word,
-                        type: "function",
-                        was_abbreviation: "false",
-                    });
-                }
+                send_event(reporter, "cmd_hover_provider", {
+                    word: word,
+                    type: "function",
+                    was_abbreviation: "false",
+                });
                 return new vscode.Hover(new vscode.MarkdownString(text), range);
             }
 
-            if (reporter) {
-                reporter.sendTelemetryEvent("cmd_hover_miss", { word });
-            }
+            send_event(reporter, "cmd_hover_miss", { word });
             return undefined;
         },
     };

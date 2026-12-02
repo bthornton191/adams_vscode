@@ -287,6 +287,8 @@ suite("open_adams_terminal", () => {
         assert.strictEqual(reporter.calls.errors.length, 1);
         assert.strictEqual(reporter.calls.errors[0][0], "open_adams_terminal");
         assert.strictEqual(reporter.calls.errors[0][1].error_type, "config_missing");
+        assert.strictEqual(reporter.calls.errors[0][1].outcome, "fail");
+        assert.strictEqual(reporter.calls.errors[0][1].error_category, "config_missing");
     });
 
     test("should show error when AdamsSetup.bat is not found", () => {
@@ -314,6 +316,7 @@ suite("open_adams_terminal", () => {
 
         assert.strictEqual(reporter.calls.errors.length, 1);
         assert.strictEqual(reporter.calls.errors[0][1].error_type, "setup_bat_missing");
+        assert.strictEqual(reporter.calls.errors[0][1].error_category, "setup_bat_missing");
     });
 
     test("should create terminal with correct name, shell, and cwd", () => {
@@ -345,6 +348,9 @@ suite("open_adams_terminal", () => {
 
         assert.strictEqual(reporter.calls.telemetry.length, 1);
         assert.strictEqual(reporter.calls.telemetry[0][0], "open_adams_terminal");
+        assert.strictEqual(reporter.calls.telemetry[0][1].outcome, "ok");
+        assert.strictEqual(reporter.calls.telemetry[0][1].schema, "2");
+        assert.strictEqual(typeof reporter.calls.telemetry[0][2].duration_ms, "number");
     });
 
     test("should not crash when reporter is null", () => {
@@ -366,6 +372,8 @@ suite("open_adams_terminal", () => {
         assert.strictEqual(reporter.calls.errors.length, 1);
         assert.strictEqual(reporter.calls.errors[0][0], "open_adams_terminal");
         assert.strictEqual(reporter.calls.errors[0][1].error_type, "terminal_error");
+        assert.strictEqual(reporter.calls.errors[0][1].error_category, "terminal_error");
+        assert.strictEqual(reporter.calls.telemetry.length, 0, "no success event after a failure");
     });
 
     test("should not crash when reporter is null and createTerminal throws", () => {

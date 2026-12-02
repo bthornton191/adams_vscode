@@ -14,6 +14,7 @@
 function cmd_lsp_client(output_channel, reporter) {
     const vscode = require("vscode");
     const path = require("path");
+    const { send_event, send_error } = require("./telemetry_events.ts.js");
     const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
 
     let client = null;
@@ -76,9 +77,7 @@ function cmd_lsp_client(output_channel, reporter) {
             output_channel.appendLine(
                 `[${new Date().toLocaleTimeString()}] Adams CMD linter disabled (msc-adams.linter.enabled=false)`,
             );
-            if (reporter) {
-                reporter.sendTelemetryEvent("lsp_disabled");
-            }
+            send_event(reporter, "lsp_disabled");
             return;
         }
 
@@ -94,11 +93,9 @@ function cmd_lsp_client(output_channel, reporter) {
             : extension_python
               ? "python_extension"
               : "default";
-        if (reporter) {
-            reporter.sendTelemetryEvent("lsp_python_path_resolved", {
-                source: python_path_source,
-            });
-        }
+        send_event(reporter, "lsp_python_path_resolved", {
+            source: python_path_source,
+        });
 
         // Launch the bundled wrapper script — no user pip-install required.
         const server_script = path.join(context.extensionPath, "bundled", "tool", "lsp_server.py");
@@ -170,21 +167,17 @@ function cmd_lsp_client(output_channel, reporter) {
                 output_channel.appendLine(
                     `[${new Date().toLocaleTimeString()}] Adams CMD Language Server started`,
                 );
-                if (reporter) {
-                    reporter.sendTelemetryEvent("lsp_started");
-                }
+                send_event(reporter, "lsp_started");
             },
             function (err) {
                 // Don't block activation on LSP failure — the server is optional
                 output_channel.appendLine(
                     `[${new Date().toLocaleTimeString()}] Failed to start Adams CMD Language Server: ${err.message}`,
                 );
-                if (reporter) {
-                    reporter.sendTelemetryErrorEvent("lsp_start_failed", {
-                        error_message: err.message,
-                        python_path_source,
-                    });
-                }
+                send_error(reporter, "lsp_start_failed", {
+                    error_message: err.message,
+                    python_path_source,
+                });
             },
         );
 
@@ -215,9 +208,7 @@ function cmd_lsp_client(output_channel, reporter) {
                 output_channel.appendLine(
                     `[${new Date().toLocaleTimeString()}] Adams CMD linter settings changed — restarting language server`,
                 );
-                if (reporter) {
-                    reporter.sendTelemetryEvent("lsp_restarted", { reason: "config_change" });
-                }
+                send_event(reporter, "lsp_restarted", { reason: "config_change" });
                 _restart(context);
             }
         });
