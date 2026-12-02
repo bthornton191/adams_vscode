@@ -7,7 +7,7 @@ const { getLatestAdamsVersions } = require("./utils.js");
 const ROOT = path.join(__dirname, "working_directory", "adams_versions_fixture");
 
 function makeInstalls(names) {
-    fs.rmSync(ROOT, { recursive: true, force: true });
+    fs.rmSync(ROOT, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     for (const name of names) {
         fs.mkdirSync(path.join(ROOT, name, "common"), { recursive: true });
     }
@@ -18,7 +18,7 @@ const LAUNCH_CMD = path.win32.join(ROOT, "2023_4_1", "common", "mdi.bat");
 
 suite("getLatestAdamsVersions", () => {
     suiteTeardown(() => {
-        fs.rmSync(ROOT, { recursive: true, force: true });
+        fs.rmSync(ROOT, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     });
 
     test("picks the newest release and ignores pre-release folders", () => {

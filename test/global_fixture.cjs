@@ -10,6 +10,13 @@ const process = require("process");
 const log_file = path.join(cwd, "aview.log");
 
 async function mochaGlobalSetup() {
+    if (!process.env._ADAMS_LAUNCH_COMMAND) {
+        throw new Error(
+            "The full test run launches Adams View but no Adams install was resolved. " +
+                "Set ADAMS_TEST_LAUNCH_COMMAND to an mdi.bat (or mdi) path, or ADAMS_LAUNCH_COMMAND " +
+                "to any release install's launch command. To run without Adams use `npm run test:unit`.",
+        );
+    }
     console.log("Start all tests.");
     await new Promise((resolve, reject) => {
         launchAdamsIfNotRunning(resolve);
