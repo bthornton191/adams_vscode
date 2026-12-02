@@ -4,7 +4,7 @@ const path = require("path");
 const fs = require("fs");
 const vscode = require("vscode");
 const os = require("os");
-const { run_selection, createLibIfNotExist, sub_lib_name, format_adams_cmd } = require("../src/run_selection.ts.js");
+const { run_selection, createLibIfNotExist, get_sub_lib_name, format_adams_cmd } = require("../src/run_selection.ts.js");
 const { evaluate_exp, getPort } = require("../src/aview.ts.js");
 const { waitForAdamsConnection, logLine } = require("./utils.js");
 const { stubAviewPort, getClosedPort } = require("./mock_command_server.js");
@@ -25,9 +25,9 @@ suite("createLibIfNotExist Test Suite", () => {
 
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -41,9 +41,9 @@ suite("createLibIfNotExist Test Suite", () => {
     suiteTeardown(async () => {
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -51,7 +51,7 @@ suite("createLibIfNotExist Test Suite", () => {
     });
 
     test("should have a vscode library", async () => {
-        await new Promise((resolve) => checkForcheVscodeLib(sub_lib_name, resolve)).then(
+        await new Promise((resolve) => checkForcheVscodeLib(get_sub_lib_name(), resolve)).then(
             (result) => {
                 assert.strictEqual(result, true);
             },
@@ -68,9 +68,9 @@ suite("run_selection(entire_file = False) on python Test Suite", () => {
 
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -100,9 +100,9 @@ suite("run_selection(entire_file = False) on python Test Suite", () => {
     suiteTeardown(async () => {
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -122,7 +122,7 @@ suite("run_selection(entire_file = False) on python Test Suite", () => {
     });
 
     test("should not have a vscode library", async () => {
-        await new Promise((resolve) => checkForcheVscodeLib(sub_lib_name, resolve)).then(
+        await new Promise((resolve) => checkForcheVscodeLib(get_sub_lib_name(), resolve)).then(
             (result) => {
                 assert.strictEqual(result, false);
             },
@@ -139,9 +139,9 @@ suite("run_selection(entire_file = True) on python Test Suite", () => {
 
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -171,9 +171,9 @@ suite("run_selection(entire_file = True) on python Test Suite", () => {
     suiteTeardown(async () => {
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -194,7 +194,7 @@ suite("run_selection(entire_file = True) on python Test Suite", () => {
     });
 
     test("should not have a vscode library", async () => {
-        await new Promise((resolve) => checkForcheVscodeLib(sub_lib_name, resolve)).then(
+        await new Promise((resolve) => checkForcheVscodeLib(get_sub_lib_name(), resolve)).then(
             (result) => {
                 assert.strictEqual(result, false);
             },
@@ -211,9 +211,9 @@ suite("run_selection(entire_file = False) on cmd Test Suite", () => {
 
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -245,9 +245,9 @@ suite("run_selection(entire_file = False) on cmd Test Suite", () => {
     suiteTeardown(async () => {
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -267,7 +267,7 @@ suite("run_selection(entire_file = False) on cmd Test Suite", () => {
     });
 
     test("should not have a vscode library", async () => {
-        await new Promise((resolve) => checkForcheVscodeLib(sub_lib_name, resolve)).then(
+        await new Promise((resolve) => checkForcheVscodeLib(get_sub_lib_name(), resolve)).then(
             (result) => {
                 assert.strictEqual(result, false);
             },
@@ -284,9 +284,9 @@ suite("run_selection(entire_file = False) on cmd when $_self is in the file Test
 
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -318,9 +318,9 @@ suite("run_selection(entire_file = False) on cmd when $_self is in the file Test
     suiteTeardown(async () => {
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -340,7 +340,7 @@ suite("run_selection(entire_file = False) on cmd when $_self is in the file Test
     });
 
     test("should have a vscode library", async () => {
-        await new Promise((resolve) => checkForcheVscodeLib(sub_lib_name, resolve)).then(
+        await new Promise((resolve) => checkForcheVscodeLib(get_sub_lib_name(), resolve)).then(
             (result) => {
                 assert.strictEqual(result, true);
             },
@@ -357,9 +357,9 @@ suite("run_selection(entire_file = True) on cmd Test Suite", () => {
 
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -392,9 +392,9 @@ suite("run_selection(entire_file = True) on cmd Test Suite", () => {
     suiteTeardown(async () => {
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -424,9 +424,9 @@ suite("run_selection(entire_file = True) on cmd with macro parameters Test Suite
 
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -461,9 +461,9 @@ suite("run_selection(entire_file = True) on cmd with macro parameters Test Suite
     suiteTeardown(async () => {
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -488,8 +488,8 @@ suite("run_selection(entire_file = True) on cmd with macro parameters Test Suite
         const input =
             "!$prefix:t=string:d=tes\n" +
             "var set var=$_self.test2 string=\"This is a $'prefix't\"";
-        const result = format_adams_cmd(input, input, sub_lib_name);
-        // $_self should be replaced with .vscode (sub_lib_name)
+        const result = format_adams_cmd(input, input, get_sub_lib_name());
+        // $_self should be replaced with .vscode (get_sub_lib_name())
         assert.ok(result.includes("var set var=.vscode.test2"), "Expected $_self to be replaced with .vscode");
         // $'prefix't should become "test" (default "tes" + trailing "t")
         assert.ok(result.includes('string="This is a test"'), "Expected $\\'prefix\\'t to be replaced with test");
@@ -522,9 +522,9 @@ suite("aviewPortNumber configuration Test Suite", () => {
 
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),
@@ -557,9 +557,9 @@ suite("aviewPortNumber configuration Test Suite", () => {
     suiteTeardown(async () => {
         // Delete the vscode library if it exists
         await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${sub_lib_name}")`, console.log, async (result) => {
+            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
                 if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(sub_lib_name, resolve));
+                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
                 }
                 resolve();
             }),

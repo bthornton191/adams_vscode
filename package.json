@@ -359,6 +359,20 @@
                         "description": "By default, the Adams View command server listens on port 5002. You can change this in Adams View using the ADAMS_LISTENER_PORT environment variable. If you change it there, make sure to update this setting to match.",
                         "default": 5002
                     },
+                    "msc-adams.aviewTimeoutSeconds": {
+                        "type": "number",
+                        "title": "Timeout for short Adams View exchanges (seconds)",
+                        "description": "How long to wait for Adams View to answer a query (for example the check for the $_self library) before giving up. Raise this if Adams View is slow to respond.",
+                        "default": 5,
+                        "exclusiveMinimum": 0
+                    },
+                    "msc-adams.aviewRunTimeoutSeconds": {
+                        "type": "number",
+                        "title": "Timeout for running a command or script in Adams View (seconds)",
+                        "description": "How long Run Selection / Run File wait for Adams View to finish running the command. Adams View only answers after the command has finished, so this must be longer than your longest script.",
+                        "default": 120,
+                        "exclusiveMinimum": 0
+                    },
                     "msc-adams.linter.enabled": {
                         "type": "boolean",
                         "default": true,

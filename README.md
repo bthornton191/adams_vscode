@@ -200,6 +200,8 @@ and their parameters.
 This extension contributes the following settings:
   * `msc-adams.adamsLaunchCommand`: Path to the mdi.bat file in your Adams installation.
   * `msc-adams.aviewPortNumber`: Port number for connecting to Adams View (default: `5002`).
+  * `msc-adams.aviewTimeoutSeconds`: Seconds to wait for Adams View to answer a query before giving up (default: `5`).
+  * `msc-adams.aviewRunTimeoutSeconds`: Seconds Run Selection / Run File wait for Adams View to finish running a command or script before giving up (default: `120`). Adams View only answers after the script has finished.
   * `msc-adams.debugOptions`: Options passed to the Python debugger (e.g. `justMyCode`, `subProcess`).
   * `msc-adams.solver.userLib`: Path to the user subroutine DLL for "Debug in Adams Solver". Leave empty to auto-detect a debug-built DLL (`.dll` with a matching `.pdb`) next to the `.acf`.
   * `msc-adams.showDebuggerWarning`: Show a warning when attaching the debugger to Adams View 2023+.

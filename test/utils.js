@@ -3,16 +3,23 @@ const { evaluate_exp, getPort } = require("../src/aview.ts.js");
 const path = require("path");
 const fs = require("fs");
 
+/**
+ * Wait until Adams View answers on the command server, retrying every 5 s
+ * while the connection is refused, times out or is closed early.
+ * `done` is called once, on success only.
+ */
 function waitForAdamsConnection(done = () => {}) {
     evaluate_exp(
         "db_exists('.mdi')",
-        (msg) => {
-            if (msg.includes("ECONNREFUSED") || msg.includes("ECONNRESET")) {
-                console.log("Connection refused. Retrying in 5 second...");
+        () => {},
+        (data, err) => {
+            if (err) {
+                console.log(`No answer from Adams View (${err.code || err.message}). Retrying in 5 seconds...`);
                 setTimeout(waitForAdamsConnection, 5000, done);
+                return;
             }
+            done(data);
         },
-        done
     );
 }
 
@@ -161,9 +168,10 @@ async function waitFor(fn, { timeoutMs = 30000, intervalMs = 250, description = 
 }
 
 /**
- * Promise wrapper around evaluate_exp with a deadline. evaluate_exp never calls
- * back when the connection fails or Adams does not answer, so awaiting it
- * directly can hang forever.
+ * Promise wrapper around evaluate_exp with a deadline. evaluate_exp itself
+ * times out (a few seconds), but the deadline here is the one the caller asked
+ * for, e.g. for a slow expression. Rejects when Adams cannot be reached or does
+ * not answer.
  *
  * @param {string} exp - Adams expression
  * @param {number} [timeoutMs]
@@ -178,10 +186,21 @@ function evaluateExpression(exp, timeoutMs = 15000) {
         evaluate_exp(
             exp,
             () => {},
-            (data) => {
+            (data, err) => {
                 clearTimeout(timer);
-                resolve(data);
+                if (err) {
+                    reject(
+                        new Error(
+                            err.code === "ETIMEDOUT"
+                                ? `No answer from Adams to query '${exp}' within ${timeoutMs} ms`
+                                : `Query '${exp}' failed: ${err.code || err.message}`,
+                        ),
+                    );
+                } else {
+                    resolve(data);
+                }
             },
+            { timeout_ms: timeoutMs },
         );
     });
 }
