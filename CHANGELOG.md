@@ -102,6 +102,10 @@
   - `add_adams_site_packages_to_extraPaths` / `_to_autoComplete`: same: sent after the update, `path` **removed**, failures reported.
   - `aview_no_processes_found` gains `outcome: "fail"` and `error_category: "no_aview_process"`.
   - `extension_activated` gains `adams_version` (version folder of `msc-adams.adamsLaunchCommand` only, never the path; `none` / `unparsed` otherwise), `adams_launch_kind`, `ui_language`, `workspace_kind`, `has_cmd_files_open`, `has_python_open`, `python_extension_present` and measurement `activation_ms`.
+- **Added** telemetry for Adams' reply to Run File / Run Selection. A reply other than `cmd: 0` is now reported as a `sendAviewCommands` error event (`error_type: adams_rejected`, `adams_reply_code`, `language`, `mode`; never the command or path), and a new `run_result` event carries `outcome` (`ok` | `adams_rejected` | `connection_failed`) and `duration_ms`. Socket errors gain `error_category` (`refused` | `reset` | `timeout` | `other`, including `AggregateError` inner errors); `error_message` is unchanged.
+- **Telemetry schema changes (Run in Adams)**
+  - New event `run_result` (`outcome`, `language`, `mode`, `adams_reply_code`, `error_category`, `duration_ms`). `run_file` / `run_selection` are unchanged: they still fire when the command is built.
+  - `sendAviewCommands` gains `language`, `mode`, `outcome`, `error_category`, `duration_ms` and the new `error_type` value `adams_rejected` (with `adams_reply_code`).
 
 ## 2.5.1 (December 1st 2026)
 
