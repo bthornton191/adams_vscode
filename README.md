@@ -227,7 +227,7 @@ This extension contributes the following settings:
   * `msc-adams.linter.udeIgnorePaths`: Glob patterns for files or folders to exclude from UDE
     definition scanning. Defaults to `[]`.
   * `msc-adams.linter.enabled`: Enable or disable the CMD linter. Defaults to `true`.
-  * `msc-adams.linter.pythonPath`: Path to the Python interpreter used to run the linter server. Leave empty to use the workspace Python.
+  * `msc-adams.linter.pythonPath`: Path to the Python interpreter used to run the linter server. Leave empty to follow the Python extension: the server uses, in order, this setting, the environment selected in the Python extension (switching it restarts the server), `python.defaultInterpreterPath`, then `python` from `PATH`. The server needs **Python 3.11 or newer**; a selected environment older than 3.11 is skipped (the reason is logged to the *MSC Adams* output channel) and the next entry is used.
   * `msc-adams.linter.severity`: Minimum diagnostic severity to report (`"error"`, `"warning"`, or `"info"`). Defaults to `"info"`.
 
 </details>
