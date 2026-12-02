@@ -4,6 +4,8 @@ const { create_reporter } = require("./telemetry.ts.js");
 const { send_error } = require("./telemetry_events.ts.js");
 const { send_extension_activated } = require("./activation_context.ts.js");
 const { create_session, shutdown } = require("./telemetry_session.ts.js");
+const { COMPLETION_ACCEPTED_COMMAND, completion_accepted } = require("./completion_accepted.ts.js");
+const { diagnostic_telemetry } = require("./diagnostic_telemetry.ts.js");
 const fs = require("fs");
 const { open_in_view } = require("./open_in_view.ts");
 const { open_view_here } = require("./open_view_here.ts.js");
@@ -48,6 +50,10 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     active_session = session;
     active_reporter = reporter;
     if (reporter) session.start();
+
+    // Linter diagnostics: latest snapshot per file, reported with session_usage.
+    // The listener is disposed with the extension (context.subscriptions).
+    context.subscriptions.push(diagnostic_telemetry(session));
 
     const view_functions = new Map();
     const func_dir = context.asAbsolutePath("resources/adams_design_functions");
@@ -200,6 +206,22 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     // ---------------------------------------------------------------------------
     // Commands
     // ---------------------------------------------------------------------------
+    // Internal command run when a completion item is accepted. Not contributed
+    // in package.json, so it is not in the command palette. Registered even when
+    // skipCommandRegistration is set: completion items always reference it.
+    try {
+        context.subscriptions.push(
+            vscode.commands.registerCommand(
+                COMPLETION_ACCEPTED_COMMAND,
+                completion_accepted(session),
+            ),
+        );
+    } catch (err) {
+        output_channel.appendLine(
+            `[${new Date().toLocaleTimeString()}]: Failed to register completion telemetry command: ${err.message}`,
+        );
+    }
+
     if (!skipCommandRegistration) {
         context.subscriptions.push(
             vscode.commands.registerCommand(
