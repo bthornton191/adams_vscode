@@ -160,7 +160,7 @@ function sendAviewCommands(output_channel, cmd, done, reporter = null) {
                 vscode.window.showErrorMessage(
                     `Adams View did not reply to the command within ${getTimeoutMs(true) / 1000} s. ` +
                         "It may still be running. You can raise msc-adams.aviewRunTimeoutSeconds " +
-                        "for long-running scripts.",
+                        "for long-running scripts, or set it to 0 to wait indefinitely.",
                 );
             } else {
                 temp.cleanupSync();

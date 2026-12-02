@@ -381,7 +381,7 @@ suite("Adams command-server hardening (mock server)", function () {
     suite("timeouts are read at call time", () => {
         test("defaults", () => {
             assert.strictEqual(getTimeoutMs(false), 5000);
-            assert.strictEqual(getTimeoutMs(true), 120000);
+            assert.strictEqual(getTimeoutMs(true), 0);
         });
 
         test("settings are honoured without a reload; bad values fall back", () => {
@@ -391,7 +391,15 @@ suite("Adams command-server hardening (mock server)", function () {
             restoreSettings();
             restoreSettings = stubSettings({ aviewTimeoutSeconds: 0, aviewRunTimeoutSeconds: "x" });
             assert.strictEqual(getTimeoutMs(false), 5000);
-            assert.strictEqual(getTimeoutMs(true), 120000);
+            assert.strictEqual(getTimeoutMs(true), 0);
+            restoreSettings();
+            for (const bad of [0, -3, "x", undefined, null]) {
+                restoreSettings = stubSettings({ aviewTimeoutSeconds: bad, aviewRunTimeoutSeconds: bad });
+                assert.strictEqual(getTimeoutMs(false), 5000, `short exchange, setting ${bad}`);
+                assert.strictEqual(getTimeoutMs(true), 0, `run exchange, setting ${bad}`);
+                restoreSettings();
+            }
+            restoreSettings = null;
         });
 
         test("the setting drives the timeout of execute_cmd", async () => {
@@ -399,6 +407,99 @@ suite("Adams command-server hardening (mock server)", function () {
             restoreSettings = stubSettings({ aviewRunTimeoutSeconds: 0.2 });
             const { calls } = await command("x");
             assert.strictEqual(calls[0][0].code, "ETIMEDOUT");
+        });
+    });
+
+    suite("run timeout 0 (default): wait indefinitely", () => {
+        /** Delays of every setTimeout armed while `fn` runs synchronously. */
+        function armedTimerDelays(fn) {
+            const original = global.setTimeout;
+            const delays = [];
+            global.setTimeout = function (cb, ms, ...rest) {
+                delays.push(ms);
+                return original.call(this, cb, ms, ...rest);
+            };
+            try {
+                fn();
+            } finally {
+                global.setTimeout = original;
+            }
+            return delays;
+        }
+
+        test("getTimeoutMs(true) is 0 with the default configuration", () => {
+            assert.strictEqual(getTimeoutMs(true), 0);
+        });
+
+        test("silent server: no timer is armed and done is not called after 300 ms", async () => {
+            mock.configure({ silent: "all" });
+            const calls = [];
+            const delays = armedTimerDelays(() => {
+                send_cmd("x", {}, (...args) => calls.push(args));
+            });
+            await settle(300);
+            try {
+                assert.deepStrictEqual(delays, [], "a run timeout of 0 must not arm a timer");
+                assert.strictEqual(calls.length, 0, "done must not fire while Adams is running");
+                assert.strictEqual(mock.openConnections, 1, "the connection stays open");
+            } finally {
+                // End the exchange: refuse() destroys the open socket, which
+                // calls done(err) once; resume() re-opens the listener.
+                await new Promise((resolve) => mock.refuse(resolve));
+                await new Promise((resolve) => mock.resume(resolve));
+            }
+            await waitForCalls(calls);
+            assert.strictEqual(calls.length, 1);
+            assert.ok(calls[0][0] instanceof Error);
+        });
+
+        test("slow reply (500 ms): completes with the reply, done fires exactly once", async () => {
+            mock.configure({ delayMs: 500 });
+            const calls = [];
+            const delays = armedTimerDelays(() => {
+                send_cmd("x", {}, (...args) => calls.push(args));
+            });
+            await waitForCalls(calls);
+            assert.deepStrictEqual(delays, [], "a run timeout of 0 must not arm a timer");
+            assert.deepStrictEqual(calls, [[null, "cmd: 0"]]);
+        });
+
+        test("close mock: done(err) promptly", async () => {
+            mock.configure({ close: "onRequest" });
+            const t0 = Date.now();
+            const calls = [];
+            send_cmd("x", {}, (...args) => calls.push(args));
+            await waitForCalls(calls);
+            assert.strictEqual(calls.length, 1);
+            assert.strictEqual(calls[0][0].code, "ECONNRESET");
+            assert.ok(Date.now() - t0 < 1500);
+        });
+
+        test("refuse mock: done(err) promptly", async () => {
+            await new Promise((resolve) => mock.refuse(resolve));
+            try {
+                const t0 = Date.now();
+                const calls = [];
+                send_cmd("x", {}, (...args) => calls.push(args));
+                await waitForCalls(calls);
+                assert.strictEqual(calls.length, 1);
+                assert.strictEqual(calls[0][0].code, "ECONNREFUSED");
+                assert.ok(Date.now() - t0 < 1500);
+            } finally {
+                await new Promise((resolve) => mock.resume(resolve));
+            }
+        });
+
+        test("a positive run timeout (0.2 s) still times out with ETIMEDOUT", async () => {
+            mock.configure({ silent: "all" });
+            restoreSettings = stubSettings({ aviewRunTimeoutSeconds: 0.2 });
+            const t0 = Date.now();
+            const calls = [];
+            send_cmd("x", {}, (...args) => calls.push(args));
+            await waitForCalls(calls);
+            assert.strictEqual(calls.length, 1);
+            assert.strictEqual(calls[0][0].code, "ETIMEDOUT");
+            assert.ok(Date.now() - t0 < 2000);
         });
     });
 

@@ -3,11 +3,10 @@ const net = require("net");
 // Short exchanges (queries, library bookkeeping) and exchanges that run user
 // code. Adams answers a `cmd` (and a `query`) only AFTER it has finished running
 // it: a `cmd file python read` of a script that sleeps 8 s is answered at 8 s
-// (measured against Adams View 2026_2, 2026-12-02). A few-second timeout on
-// Run Selection would therefore report a false failure for any script that runs
-// longer, so running code gets its own, longer limit.
+// (measured against Adams View 2026_2, 2026-12-02). Any timeout on Run
+// Selection therefore also caps how long a script may run, so running code has
+// no limit by default (0 = wait indefinitely); the user can opt in to one.
 const DEFAULT_TIMEOUT_SECONDS = 5;
-const DEFAULT_RUN_TIMEOUT_SECONDS = 120;
 
 // A data reply has no terminator: it is complete after this much silence.
 const IDLE_MS = 50;
@@ -28,7 +27,8 @@ function getPort() {
  * Timeout for one exchange with the command server, read at call time.
  *
  * @param {boolean} [run] - true for exchanges that run user code (Run Selection, execute_cmd)
- * @returns {number} milliseconds
+ * @returns {number} milliseconds; 0 = no timeout (run exchanges only, when
+ *   `aviewRunTimeoutSeconds` is not a positive number)
  */
 function getTimeoutMs(run = false) {
     const vscode = require("vscode");
@@ -37,7 +37,7 @@ function getTimeoutMs(run = false) {
     if (seconds > 0) {
         return seconds * 1000;
     }
-    return (run ? DEFAULT_RUN_TIMEOUT_SECONDS : DEFAULT_TIMEOUT_SECONDS) * 1000;
+    return run ? 0 : DEFAULT_TIMEOUT_SECONDS * 1000;
 }
 
 function timeout_error(timeout_ms) {
@@ -70,7 +70,9 @@ function begin_exchange(timeout_ms, callback) {
         client.destroy();
         callback(err, result);
     };
-    exchange.timer = setTimeout(() => exchange.finish(timeout_error(timeout_ms)), timeout_ms);
+    if (timeout_ms > 0) {
+        exchange.timer = setTimeout(() => exchange.finish(timeout_error(timeout_ms)), timeout_ms);
+    }
     client.on("error", (err) => exchange.finish(err));
     return exchange;
 }
@@ -87,7 +89,8 @@ function begin_exchange(timeout_ms, callback) {
  * socket: the reply is complete as soon as it matches /^cmd: -?\d+\s*$/.
  *
  * @param {string} cmd
- * @param {{timeout_ms?: number, sent?: function}} [options]
+ * @param {{timeout_ms?: number, sent?: function}} [options] `timeout_ms: 0`
+ *   waits indefinitely (the default for `cmd`, see `getTimeoutMs(true)`)
  * @param {function} [done]
  */
 function send_cmd(cmd, options = {}, done = () => {}) {
