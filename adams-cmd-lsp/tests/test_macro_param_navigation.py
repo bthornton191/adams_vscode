@@ -7,27 +7,26 @@ Covers:
   find_references (integration)     — cursor on either position
 """
 
-from adams_cmd_lsp.schema import Schema
-from adams_cmd_lsp.server import (
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+# Skip the whole module (cleanly) if pygls/lsprotocol are not installed.
+pytest.importorskip("pygls")
+pytest.importorskip("lsprotocol")
+
+from lsprotocol import types  # noqa: E402
+
+from adams_cmd_lsp.schema import Schema  # noqa: E402
+from adams_cmd_lsp.server import (  # noqa: E402
     _find_macro_param_defs_in_text,
     _find_macro_param_def_at_position,
 )
-import adams_cmd_lsp.server as srv
-import pytest
-import sys
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import adams_cmd_lsp.server as srv  # noqa: E402
 
-
-# Guard: skip entire module if pygls/lsprotocol are not installed
-try:
-    from pygls.lsp.server import LanguageServer  # noqa: F401
-    from lsprotocol import types
-    _PYGLS_AVAILABLE = True
-except ImportError:
-    _PYGLS_AVAILABLE = False
-
-pytestmark = pytest.mark.skipif(not _PYGLS_AVAILABLE, reason="pygls not installed")
 
 
 # ---------------------------------------------------------------------------
