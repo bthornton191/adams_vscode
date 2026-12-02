@@ -65,7 +65,7 @@ function generateWrapperScript(adamsSetupBatPath, storageDir) {
  * launch an Adams-configured cmd shell.
  *
  * @param {object} context  VS Code ExtensionContext
- * @returns {{name: string, shellPath: string, shellArgs: string[], cwd: (string|undefined)}}
+ * @returns {import("vscode").TerminalOptions & {name: string, shellPath: string, shellArgs: string[], cwd: (string|undefined)}}
  */
 function getAdamsTerminalOptions(context) {
     var vscode = require("vscode");
@@ -109,7 +109,7 @@ function getAdamsTerminalOptions(context) {
  * @param {object} context        VS Code ExtensionContext
  * @param {object} output_channel VS Code OutputChannel
  * @param {object|null} reporter  Telemetry reporter (optional)
- * @returns {function} Command handler
+ * @returns {() => void} Command handler
  */
 function open_adams_terminal(context, output_channel, reporter) {
     if (reporter === undefined) reporter = null;

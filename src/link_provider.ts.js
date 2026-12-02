@@ -73,6 +73,7 @@ function link_provider(reporter = null) {
  * @param {string} file
  * @param {vscode.DocumentLink[]} links
  **/
+// eslint-disable-next-line no-unused-vars -- pre-existing unused helper; not removed in the tooling card
 function addLink(document, match, file, links) {
     const range = new vscode.Range(
         document.positionAt(match.index),

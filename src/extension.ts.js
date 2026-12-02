@@ -85,11 +85,11 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
         const cmd_files_json = context.asAbsolutePath(
             "resources/adams_view_commands/structured.json",
         );
-        view_commands = JSON.parse(fs.readFileSync(cmd_files_json));
+        view_commands = JSON.parse(fs.readFileSync(cmd_files_json, "utf8"));
         const arg_options_json = context.asAbsolutePath(
             "resources/adams_view_commands/argument_options.json",
         );
-        arg_options = JSON.parse(fs.readFileSync(arg_options_json));
+        arg_options = JSON.parse(fs.readFileSync(arg_options_json, "utf8"));
     } catch (err) {
         output_channel.appendLine(
             `[${new Date().toLocaleTimeString()}]: Failed to load command definitions: ${err.message}`,
@@ -138,7 +138,7 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     let schema_commands = null;
     if (fs.existsSync(schema_json_path)) {
         try {
-            const schema = JSON.parse(fs.readFileSync(schema_json_path));
+            const schema = JSON.parse(fs.readFileSync(schema_json_path, "utf8"));
             command_tree = schema.command_tree || null;
             schema_commands = schema.commands || null;
         } catch (_) {

@@ -51,7 +51,7 @@ function cmd_lsp_client(output_channel, reporter, opts) {
     let current_python_path = null;
     /** @type {import("vscode").Disposable|null} */
     let python_env_listener = null;
-    /** @type {import("vscode").Disposable[]} */
+    /** @type {import("vscode").FileSystemWatcher[]} */
     let macro_watchers = [];
     /** @type {import("vscode").Disposable|null} */
     let config_listener = null;
