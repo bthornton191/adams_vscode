@@ -353,3 +353,91 @@ suite("cmd_lsp_client linter.severity", () => {
         });
     });
 });
+
+// ---------------------------------------------------------------------------
+// Restart vs live settings split
+// ---------------------------------------------------------------------------
+
+suite("cmd_lsp_client restart-key set", () => {
+    const { MACRO_RESTART_KEYS } = require("../src/cmd_lsp_client.ts.js");
+    const RESTART = [
+        "msc-adams.linter.macroPaths",
+        "msc-adams.linter.enabled",
+        "msc-adams.linter.pythonPath",
+    ];
+    const LIVE = [
+        "msc-adams.linter.udePaths",
+        "msc-adams.linter.udeIgnorePaths",
+        "msc-adams.linter.macroIgnorePaths",
+        "msc-adams.linter.scanWorkspaceMacros",
+        "msc-adams.linter.showMacroHint",
+        "msc-adams.linter.severity",
+    ];
+
+    let saved_lc_cache;
+    let saved_get_configuration;
+    let saved_on_did_change;
+    let config_listener;
+
+    setup(function () {
+        saved_lc_cache = require.cache[LC_CACHE_KEY];
+        saved_get_configuration = vscode.workspace.getConfiguration;
+        saved_on_did_change = vscode.workspace.onDidChangeConfiguration;
+        vscode.workspace.getConfiguration = () => ({
+            get: (key) => (key === "linter.enabled" ? true : undefined),
+        });
+        vscode.workspace.onDidChangeConfiguration = (listener) => {
+            config_listener = listener;
+            return { dispose() {} };
+        };
+    });
+
+    teardown(function () {
+        require.cache[LC_CACHE_KEY] = saved_lc_cache;
+        vscode.workspace.getConfiguration = saved_get_configuration;
+        vscode.workspace.onDidChangeConfiguration = saved_on_did_change;
+    });
+
+    test("MACRO_RESTART_KEYS is exactly macroPaths, enabled, pythonPath", function () {
+        assert.deepStrictEqual([...MACRO_RESTART_KEYS].sort(), [...RESTART].sort());
+    });
+
+    function change(key) {
+        config_listener({ affectsConfiguration: (k) => k === key || key.startsWith(k + ".") });
+    }
+
+    RESTART.forEach(function (key) {
+        test(`changing ${key} restarts the client`, function (done) {
+            const fake = makeFakeLcModule();
+            require.cache[LC_CACHE_KEY] = fake.module;
+            const lsp = cmd_lsp_client(makeMockOutputChannel(), null);
+            lsp.start(makeMockContext());
+            change(key);
+            setImmediate(function () {
+                setImmediate(function () {
+                    assert.strictEqual(fake.constructions, 2);
+                    lsp.stop();
+                    done();
+                });
+            });
+        });
+    });
+
+    LIVE.forEach(function (key) {
+        test(`changing ${key} does NOT restart the client`, function (done) {
+            const fake = makeFakeLcModule();
+            require.cache[LC_CACHE_KEY] = fake.module;
+            const lsp = cmd_lsp_client(makeMockOutputChannel(), null);
+            lsp.start(makeMockContext());
+            change(key);
+            setImmediate(function () {
+                setImmediate(function () {
+                    assert.strictEqual(fake.constructions, 1);
+                    assert.strictEqual(fake.stop_calls, 0);
+                    lsp.stop();
+                    done();
+                });
+            });
+        });
+    });
+});
