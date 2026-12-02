@@ -13,8 +13,9 @@ carry the prefix `savvyanalyst.msc-adams/`.
 **Never sent:** file paths, file contents, command text, user names, machine
 names. Failures are classified into the fixed `error_category` values listed
 per event. Two properties still carry free text: `error_message` (an exception
-message) on a few error events, and `word` on `cmd_hover_miss` (the word
-hovered). Both are kept deliberately; see the notes on each event.
+message) on a few error events, and the words in `hover_miss_top` on
+`session_usage` (words hovered that have no documentation). Both are kept
+deliberately; see the notes on each event.
 
 ## Conventions (schema 2)
 
@@ -58,8 +59,10 @@ no `common.extversion`, `common.vscodesessionid` or `common.os`. Reproduced
 
 The same happens for `sendTelemetryErrorEvent`. Always passing at least one
 property avoids it, and `schema: "2"` is that property. `test/telemetry_events.test.js`
-pins both behaviours against the real reporter and the real VS Code logger
-(only the sender is replaced).
+feeds both payload shapes (properties present / absent) directly to the library's
+`appInsightsClientFactory` and pins what it sends. The VS Code logger half (the
+`common.*` merge in `mixInCommonPropsAndCleanData`) is not covered by an automated
+test; it was verified by trace log only.
 
 ## Command events
 
@@ -209,25 +212,62 @@ was actually added.
 A bundled resource could not be read at activation.
 * `resource_type` (`function_docs` | `command_definitions`), `error_message`.
 
-## Language features (per-call, high volume)
+## Language features (per-session aggregate)
 
-These fire on every hover / completion / link scan. Card "Telemetry 3/6" replaces
-them with per-session aggregates.
+Hover, completion and document-link passes used to send one event per call
+(`cmd_hover_provider`, `cmd_hover_miss`, `cmd_completion_provider`,
+`link_provider_links_found`; 86% of all events). They now send **nothing per
+call**. The providers bump in-memory counters (`src/telemetry_session.ts.js`)
+and the counters are sent as one `session_usage` event.
 
-### `cmd_hover_provider`
-* `word`, `type` (`command` | `function`), `was_abbreviation` (`"true"` | `"false"`).
+### `session_usage`
+Sent:
+* every 30 minutes, but only if at least one counter is non-zero;
+* once on extension deactivation, before the reporter is disposed (`deactivate()`
+  returns the dispose promise, so VS Code waits for delivery).
 
-### `cmd_hover_miss`
-* `word`. The hovered word is sent as is (decision 2026-12-02): it is how the
-  documentation gaps are found, and it can contain model identifiers.
+Counters reset after every send (even if the reporter throws, so a retry can't
+double count), so each event covers one window. A session with no hover,
+completion or link activity sends none.
 
-### `cmd_completion_provider`
-* Properties: `trigger_kind`, `completion_type` (`function` | `argument` |
-  `command` | `none`).
-* Measurements: `match_count`, `function_count`, `argument_count`, `command_count`.
+Properties: `flush_reason` (`interval` | `deactivate` | `manual`), plus the
+`*_top` JSON properties below (omitted when empty).
 
-### `link_provider_links_found`
-* Property: `document_language`. Measurement: `link_count`.
+Measurements (a counter that is zero is omitted):
+
+| Measurement | Counts |
+| --- | --- |
+| `window_seconds` | Length of the window this event covers. |
+| `hover_hit_command` | Hovers that showed a command doc. |
+| `hover_hit_abbreviation` | Subset of `hover_hit_command` where the command was typed abbreviated (`mar cr`). |
+| `hover_hit_function` | Hovers that showed a design-function doc. |
+| `hover_miss` | Hovers on a word with no doc (digit-leading words are skipped). |
+| `completion_requests` | Completion requests. Equals the sum of the four type counters below. |
+| `completion_function` / `completion_argument` / `completion_command` / `completion_none` | Requests by the kind of items returned, first match in that order (a list holding functions and commands counts as `function`). |
+| `completion_trigger_invoke` / `completion_trigger_char` | Requests by VS Code `CompletionTriggerKind`: `Invoke` (Ctrl+Space and quick suggestions while typing a word) and `TriggerCharacter` (typed `=`). Re-requests for incomplete lists are in neither. |
+| `link_passes` | Document-link scans. |
+| `link_passes_with_links` | Scans that found at least one existing file. |
+| `links_total` | Links found. |
+| `link_passes_<language>` | `link_passes` split by the document's language id (`link_passes_adams_cmd`, `link_passes_adams_log`, ...). Non-alphanumerics in the id become `_`. |
+| `hover_miss_top_dropped` | Only if the window saw more than 5,000 distinct missed words; further new words were dropped and counted here. |
+
+Top lists are JSON objects `{"word": count, ...}`, highest count first (ties by
+word), in properties:
+
+| Property | Contents | Entries |
+| --- | --- | --- |
+| `hover_miss_top` | Words hovered with no documentation. Sent as typed, lower-cased, **no vocabulary filter** (decision 2026-12-02): it is how doc gaps (argument names, keyword values, Adams Car terms) are found, and it can contain model identifiers. | 50 |
+| `hover_hit_top` | Command keys (`marker create`) and function names hovered. | 20 |
+
+Each list is kept under 8,000 characters (App Insights truncates property values
+at 8,192): entries are dropped from the tail until it fits. Words longer than 64
+characters are cut at 64.
+
+**Adding a counter (later cards).** `src/telemetry_session.ts.js` exposes
+`session.increment(name, by = 1)` (measurement `name`) and
+`session.add_top(name, key, by = 1)` (property `name`, JSON top list; entry
+limit from `top_limits`, default 20). Names are sent verbatim, so document each
+here when added. Both are null-safe and never throw.
 
 ## CMD linter (language server)
 
