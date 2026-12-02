@@ -645,7 +645,13 @@ suite("Adams command-server hardening (mock server)", function () {
                 assert.deepStrictEqual(errors.messages, [
                     "The following command could not be run in Adams View: bogus cmd",
                 ]);
-                assert.strictEqual(reporter.calls.errors.length, 0);
+                // Adams' rejection is reported (telemetry 4/6): one error event with
+                // the parsed reply code, never the command text.
+                assert.strictEqual(reporter.calls.errors.length, 1);
+                assert.strictEqual(reporter.calls.errors[0][0], "sendAviewCommands");
+                assert.strictEqual(reporter.calls.errors[0][1].error_type, "adams_rejected");
+                assert.strictEqual(reporter.calls.errors[0][1].adams_reply_code, "1");
+                assert.ok(!JSON.stringify(reporter.calls).includes("bogus"));
             } finally {
                 errors.restore();
             }

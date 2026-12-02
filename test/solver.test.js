@@ -15,6 +15,15 @@ const {
 // Minimal fake output channel so the factories don't require the real one.
 const output_channel = { appendLine: () => {} };
 
+function makeReporter() {
+    const calls = { events: [], errors: [] };
+    return {
+        calls,
+        sendTelemetryEvent: (...args) => calls.events.push(args),
+        sendTelemetryErrorEvent: (...args) => calls.errors.push(args),
+    };
+}
+
 // Create a unique temp directory for filesystem-touching tests.
 function makeTmpDir() {
     const dir = path.join(os.tmpdir(), "solver_test_" + process.pid + "_" + Date.now());
@@ -183,6 +192,35 @@ suite("solver Test Suite", () => {
             assert.strictEqual(handler.length, 1);
         });
 
+        test("reports outcome=fail / config_missing when the launch command is missing", () => {
+            const vscode = require("vscode");
+            const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+            const saved = {
+                getConfiguration: vscode.workspace.getConfiguration,
+                showErrorMessage: vscode.window.showErrorMessage,
+            };
+            // @ts-expect-error test stub replaces a vscode API with a partial mock
+            vscode.workspace.getConfiguration = () => ({ get: () => undefined });
+            // @ts-expect-error test stub replaces a vscode API with a partial mock
+            vscode.window.showErrorMessage = () => ({ then() {} });
+            Object.defineProperty(process, "platform", { value: "win32" });
+            const reporter = makeReporter();
+            try {
+                run_solver({}, output_channel, reporter)({ fsPath: "C:/m/model.acf" });
+            } finally {
+                Object.defineProperty(process, "platform", originalPlatform);
+                vscode.workspace.getConfiguration = saved.getConfiguration;
+                vscode.window.showErrorMessage = saved.showErrorMessage;
+            }
+            assert.strictEqual(reporter.calls.errors.length, 1);
+            const [name, props, measures] = reporter.calls.errors[0];
+            assert.strictEqual(name, "run_solver");
+            assert.strictEqual(props.error_type, "config_missing");
+            assert.strictEqual(props.error_category, "config_missing");
+            assert.strictEqual(props.outcome, "fail");
+            assert.strictEqual(typeof measures.duration_ms, "number");
+        });
+
         test("warns and returns early on non-Windows platforms", () => {
             const vscode = require("vscode");
             const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
@@ -280,7 +318,7 @@ suite("solver Test Suite", () => {
 
             Object.defineProperty(process, "platform", { value: "win32" });
             try {
-                const handler = debug_solver(opts.context || {}, output_channel);
+                const handler = debug_solver(opts.context || {}, output_channel, opts.reporter || null);
                 await handler({ fsPath: opts.acfPath });
             } finally {
                 Object.defineProperty(process, "platform", originalPlatform);
@@ -304,6 +342,39 @@ suite("solver Test Suite", () => {
                 "expected a bad-path error, got: " + JSON.stringify(state.errors),
             );
             assert.strictEqual(state.terminalCreated, false, "must not create a terminal");
+        });
+
+        test("bad path reports outcome=fail / error_category=bad_path", async () => {
+            const reporter = makeReporter();
+            await runDebugWithStubs({
+                acfPath: path.join(os.tmpdir(), "bad!dir", "model.acf"),
+                config: { adamsLaunchCommand: __filename },
+                reporter,
+            });
+            assert.strictEqual(reporter.calls.errors.length, 1);
+            const [name, props, measures] = reporter.calls.errors[0];
+            assert.strictEqual(name, "debug_solver");
+            assert.strictEqual(props.error_type, "bad_path");
+            assert.strictEqual(props.error_category, "bad_path");
+            assert.strictEqual(props.outcome, "fail");
+            assert.strictEqual(typeof measures.duration_ms, "number");
+            assert.strictEqual(reporter.calls.events.length, 0);
+        });
+
+        test("userLib missing reports error_category=userlib_missing without the path", async () => {
+            const reporter = makeReporter();
+            const missing = path.join(os.tmpdir(), "nope_" + Date.now() + ".dll");
+            await runDebugWithStubs({
+                acfPath: path.join(makeTmpDir(), "model.acf"),
+                config: { adamsLaunchCommand: __filename, "solver.userLib": missing },
+                reporter,
+            });
+            assert.strictEqual(reporter.calls.errors.length, 1);
+            assert.strictEqual(reporter.calls.errors[0][1].error_category, "userlib_missing");
+            assert.ok(
+                !JSON.stringify(reporter.calls.errors[0]).includes(path.basename(missing)),
+                "must not send the library path",
+            );
         });
 
         test("errors when configured userLib does not exist", async () => {

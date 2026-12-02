@@ -2,6 +2,7 @@ const vscode = require("vscode");
 const fs = require("fs");
 const temp = require("temp").track();
 const { send_cmd, evaluate_exp, getTimeoutMs } = require("./aview.ts.js");
+const { start_timer, send_event } = require("./telemetry_events.ts.js");
 
 /**
  * The string `$_self` is replaced with. Read at call time so a changed setting
@@ -68,7 +69,10 @@ function run_selection(output_channel, entire_file = false, reporter = null, don
                 done();
                 return;
             }
-            sendAviewCommands(output_channel, cmd, done, reporter);
+            sendAviewCommands(output_channel, cmd, done, reporter, {
+                language: editor.document.languageId,
+                mode: entire_file ? "file" : "selection",
+            });
         }
 
         if (editor.document.languageId == "adams_cmd" && text.includes("$_self")) {
@@ -88,6 +92,37 @@ function run_selection(output_channel, entire_file = false, reporter = null, don
 }
 
 /**
+ * Classify a socket error into a fixed category for telemetry. Looks at
+ * `err.code`, then at the inner errors of an `AggregateError` (Node's
+ * connect to "localhost" fails with one when both IPv4 and IPv6 fail).
+ *
+ * @param {(Error & {code?: string, errors?: Array<{code?: string}>})|null} err
+ * @returns {"refused"|"reset"|"timeout"|"other"}
+ */
+function connection_error_category(err) {
+    let code = err && err.code;
+    if (!code && err && Array.isArray(err.errors)) {
+        const inner = err.errors.find((e) => e && e.code);
+        code = inner && inner.code;
+    }
+    if (code === "ECONNREFUSED") return "refused";
+    if (code === "ECONNRESET" || code === "ECONNABORTED") return "reset";
+    if (code === "ETIMEDOUT") return "timeout";
+    return "other";
+}
+
+/**
+ * Parse Adams' reply to a `cmd` request ("cmd: <int>").
+ *
+ * @param {string} reply
+ * @returns {string} the integer as a string, or "unparsed"
+ */
+function adams_reply_code(reply) {
+    const m = /^\s*cmd:\s*(-?\d+)/.exec(reply);
+    return m ? m[1] : "unparsed";
+}
+
+/**
  * Returns the command to send to Adams View and the text to send.
  *
  * @param {vscode.TextEditor} editor
@@ -96,6 +131,7 @@ function run_selection(output_channel, entire_file = false, reporter = null, don
  * @returns {Object}
  */
 function getAviewCommand(editor, text, entire_file, reporter = null) {
+    const timer = start_timer();
     let cmd;
     if (editor.document.languageId == "adams_cmd") {
         // If the current file is an Adams command file, do some formatting
@@ -104,34 +140,23 @@ function getAviewCommand(editor, text, entire_file, reporter = null) {
         fs.writeSync(temp_file.fd, text);
         fs.closeSync(temp_file.fd);
         cmd = `file command read file_name = "${temp_file.path}"`;
-        if (entire_file && reporter) {
-            reporter.sendTelemetryEvent("run_file", {
-                language: "adams_cmd",
-                has_self_substitution: String(text.includes("$_self")),
-            });
-        } else if (reporter) {
-            reporter.sendTelemetryEvent("run_selection", {
-                language: "adams_cmd",
-                has_self_substitution: String(text.includes("$_self")),
-            });
-        }
+        timer.ok(reporter, entire_file ? "run_file" : "run_selection", {
+            language: "adams_cmd",
+            has_self_substitution: String(text.includes("$_self")),
+        });
     } else if (editor.document.languageId == "python" && entire_file) {
         // If the current file is a Python file
         // Get the current file name
         let file = vscode.window.activeTextEditor.document.fileName;
         cmd = `file python read file_name = "${file}"`;
-        if (reporter) {
-            reporter.sendTelemetryEvent("run_file", { language: "python" });
-        }
+        timer.ok(reporter, "run_file", { language: "python" });
     } else if (editor.document.languageId == "python") {
         // If the current file is a Python file, do some formatting
         let temp_file = temp.openSync({ suffix: ".py" });
         fs.writeSync(temp_file.fd, text);
         fs.closeSync(temp_file.fd);
         cmd = `file python read file_name = "${temp_file.path}"`;
-        if (reporter) {
-            reporter.sendTelemetryEvent("run_selection", { language: "python" });
-        }
+        timer.ok(reporter, "run_selection", { language: "python" });
     }
     return cmd;
 }
@@ -147,9 +172,15 @@ function getAviewCommand(editor, text, entire_file, reporter = null) {
  * @param {string} cmd
  * @param {function} done
  * @param {object} reporter
+ * @param {{language?: string, mode?: string}} [info] telemetry context only
  * @returns {void}
  */
-function sendAviewCommands(output_channel, cmd, done, reporter = null) {
+function sendAviewCommands(output_channel, cmd, done, reporter = null, info = {}) {
+    const timer = start_timer();
+    const props = {
+        language: info.language === "python" ? "python" : "adams_cmd",
+        mode: info.mode === "file" ? "file" : "selection",
+    };
     output_channel.appendLine(`Sending command to Adams View: ${cmd}`);
     send_cmd(cmd, {}, function (err, reply) {
         output_channel.appendLine("Connection closed");
@@ -167,11 +198,18 @@ function sendAviewCommands(output_channel, cmd, done, reporter = null) {
                 temp.cleanupSync();
                 show_no_connection_error();
             }
-            if (reporter)
-                reporter.sendTelemetryErrorEvent("sendAviewCommands", {
-                    error_type: "connection",
-                    error_message: err.toString(),
-                });
+            const category = connection_error_category(err);
+            timer.fail(reporter, "sendAviewCommands", category, {
+                ...props,
+                error_type: "connection",
+                error_message: err.toString(),
+            });
+            send_event(
+                reporter,
+                "run_result",
+                { ...props, outcome: "connection_failed", error_category: category },
+                { duration_ms: timer.elapsed_ms() },
+            );
             done();
             return;
         }
@@ -182,6 +220,21 @@ function sendAviewCommands(output_channel, cmd, done, reporter = null) {
             vscode.window.showErrorMessage(
                 `The following command could not be run in Adams View: ${cmd}`,
             );
+            // Only the parsed integer is sent, never the reply text or the command.
+            const code = adams_reply_code(String(reply));
+            timer.fail(reporter, "sendAviewCommands", "adams_rejected", {
+                ...props,
+                error_type: "adams_rejected",
+                adams_reply_code: code,
+            });
+            send_event(
+                reporter,
+                "run_result",
+                { ...props, outcome: "adams_rejected", adams_reply_code: code },
+                { duration_ms: timer.elapsed_ms() },
+            );
+        } else {
+            timer.ok(reporter, "run_result", props);
         }
         // Delete the temporary file
         temp.cleanupSync();
@@ -345,3 +398,5 @@ exports.createLibIfNotExist = createLibIfNotExist;
 exports.get_sub_lib_name = get_sub_lib_name;
 exports.sendAviewCommands = sendAviewCommands;
 exports.format_adams_cmd = format_adams_cmd;
+exports.connection_error_category = connection_error_category;
+exports.adams_reply_code = adams_reply_code;

@@ -1,6 +1,7 @@
 const assert = require("assert");
 const vscode = require("vscode");
 const { cmd_completion_provider: make_provider } = require("../src/cmd_completion_provider.ts.js");
+const { create_session } = require("../src/telemetry_session.ts.js");
 
 // The tests call provideCompletionItems synchronously with partial mock
 // documents and read the array it returns; type the provider loosely for that.
@@ -101,17 +102,74 @@ suite("cmd_completion_provider", () => {
         });
     });
 
-    test("should send telemetry when reporter is provided", () => {
+    test("counts a function completion in the session; sends no per-call event", () => {
         const function_names = new Map([["abs", "abs doc"]]);
         const commands = {};
         const reporter = makeMockReporter();
-        const provider = cmd_completion_provider(function_names, commands, {}, new Map(), reporter);
+        const session = create_session(reporter);
+        const provider = cmd_completion_provider(function_names, commands, {}, new Map(), session);
 
         const doc = makeDocument("a", "a");
-        provider.provideCompletionItems(doc, position, null, {});
+        provider.provideCompletionItems(doc, position, null, {
+            triggerKind: vscode.CompletionTriggerKind.Invoke,
+        });
+        provider.provideCompletionItems(doc, position, null, {
+            triggerKind: vscode.CompletionTriggerKind.TriggerCharacter,
+        });
 
+        assert.strictEqual(reporter.calls.telemetry.length, 0, "no per-call event");
+        session.flush("manual");
         assert.strictEqual(reporter.calls.telemetry.length, 1);
-        assert.strictEqual(reporter.calls.telemetry[0][0], "cmd_completion_provider");
+        const [name, , meas] = reporter.calls.telemetry[0];
+        assert.strictEqual(name, "session_usage");
+        assert.strictEqual(meas.completion_requests, 2);
+        assert.strictEqual(meas.completion_function, 2);
+        assert.strictEqual(meas.completion_trigger_invoke, 1);
+        assert.strictEqual(meas.completion_trigger_char, 1);
+        assert.strictEqual(meas.completion_none, undefined);
+    });
+
+    test("counts argument, command and none completion types", () => {
+        const reporter = makeMockReporter();
+        const session = create_session(reporter);
+        const commands = { "marker create": ["marker_name", "location"] };
+        const provider = cmd_completion_provider(new Map(), commands, {}, new Map(), session);
+
+        const at_end = (text) => new vscode.Position(0, text.length);
+
+        // argument names after a complete command
+        provider.provideCompletionItems(
+            makeDocument("", "marker create "),
+            at_end("marker create "),
+            null,
+            {},
+        );
+        // command words on a fresh line
+        provider.provideCompletionItems(makeDocument("mark", "mark"), at_end("mark"), null, {});
+        // nothing matches
+        provider.provideCompletionItems(makeDocument("qqq", "qqq"), at_end("qqq"), null, {});
+
+        session.flush("manual");
+        const meas = reporter.calls.telemetry[0][2];
+        assert.strictEqual(meas.completion_requests, 3);
+        assert.strictEqual(meas.completion_argument, 1);
+        assert.strictEqual(meas.completion_command, 1);
+        assert.strictEqual(meas.completion_none, 1);
+    });
+
+    test("a session whose reporter throws does not break completion", () => {
+        const reporter = {
+            sendTelemetryEvent: () => {
+                throw new Error("boom");
+            },
+        };
+        const session = create_session(reporter);
+        const function_names = new Map([["abs", "abs doc"]]);
+        const provider = cmd_completion_provider(function_names, {}, {}, new Map(), session);
+
+        const items = provider.provideCompletionItems(makeDocument("a", "a"), position, null, {});
+        assert.doesNotThrow(() => session.flush("manual"));
+        assert.strictEqual(items.length, 1);
     });
 
     test("should not crash when reporter is null", () => {
