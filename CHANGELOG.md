@@ -91,6 +91,8 @@
 
 ## [Unreleased]
 
+- **Fixed** changing `msc-adams.linter.udePaths` or `udeIgnorePaths` did nothing until VS Code reloaded. They (with `macroIgnorePaths` and `scanWorkspaceMacros`) now apply live through `didChangeConfiguration`. Only `macroPaths`, `enabled` and `pythonPath` still restart the language server (the client's file watchers and interpreter are fixed when it is created); the server no longer rescans for a `macroPaths` change, since the restart rescans anyway. An empty `udePaths` falls back to `**/*.cmd`.
+- **Fixed** narrowing `macroPaths`/`udePaths` or adding to `macroIgnorePaths`/`udeIgnorePaths` left the old macro and UDE definitions registered. A config-change rescan now replaces the registries (only open buffers are carried over). An ignore-list change also rebuilds the reference index, so Go to Definition and Find All References stop showing ignored files.
 - **Fixed** `pytest` in `adams-cmd-lsp` now skips cleanly when `pygls`/`lsprotocol` are missing instead of erroring at collection (`tests/test_completion.py`, `tests/test_macro_param_navigation.py`).
 - **Changed** removed the unused `asyncio_mode` pytest option and `pytest-asyncio` dev dependency (no test is async); added `pytest-cov`. Documented the dev-environment setup (Python >= 3.11 venv) in `adams-cmd-lsp/README.md`.
 - **Fixed** activation leaked registrations on deactivate or reload: the six document link providers (cmd, adm, acf, msg, log, to), the hover provider and the completion provider are now disposed with the extension context.
