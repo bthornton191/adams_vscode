@@ -16,7 +16,6 @@ const output_channel = vscode.window.createOutputChannel("MSC Adams Testing");
 const MAIN_LOG = path.join(__dirname, "working_directory", "aview.log");
 
 suite("createLibIfNotExist Test Suite", () => {
-    var lib_name = "";
     suiteSetup(async () => {
         // Wait for adams view connection
         await new Promise((resolve) => {
@@ -33,9 +32,7 @@ suite("createLibIfNotExist Test Suite", () => {
             }),
         );
 
-        await new Promise((resolve) => createLibIfNotExist(resolve)).then((result) => {
-            lib_name = result;
-        });
+        await new Promise((resolve) => createLibIfNotExist(resolve));
     });
 
     suiteTeardown(async () => {
@@ -602,6 +599,10 @@ suite("aviewPortNumber configuration Test Suite", () => {
     });
 });
 
+/**
+ * @param {string} lib_name
+ * @param {(...args: any[]) => void} [done]
+ */
 async function checkForcheVscodeLib(lib_name, done = () => {}) {
     async function check(suffix, done) {
         const client = new net.Socket();
@@ -611,6 +612,7 @@ async function checkForcheVscodeLib(lib_name, done = () => {}) {
             client.on("data", function () {
                 client.write("OK");
                 client.on("data", function (rdata) {
+                    // @ts-expect-error socket 'data' chunk is a Buffer; parseInt coerces it to a string at runtime
                     let result = Boolean(parseInt(rdata));
                     client.destroy();
                     done(result);
@@ -633,6 +635,7 @@ async function checkForcheVscodeLib(lib_name, done = () => {}) {
 /**
  * Deletes the given library from Adams View.
  * @param {string} name
+ * @param {(...args: any[]) => void} [done]
  * @returns {void}
  */
 function deleteLibrary(name, done = () => {}) {

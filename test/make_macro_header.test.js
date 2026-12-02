@@ -20,6 +20,7 @@ suite("make_macro_header", () => {
 
     setup(() => {
         executedCommands = [];
+        // @ts-expect-error test stub replaces a vscode API with a partial mock
         vscode.commands.executeCommand = (command, ...args) => {
             executedCommands.push({ command, args });
             return Promise.resolve();

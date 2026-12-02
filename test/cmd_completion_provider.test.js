@@ -1,6 +1,11 @@
 const assert = require("assert");
 const vscode = require("vscode");
-const { cmd_completion_provider } = require("../src/cmd_completion_provider.ts.js");
+const { cmd_completion_provider: make_provider } = require("../src/cmd_completion_provider.ts.js");
+
+// The tests call provideCompletionItems synchronously with partial mock
+// documents and read the array it returns; type the provider loosely for that.
+/** @type {(...args: Parameters<typeof make_provider>) => any} */
+const cmd_completion_provider = (...args) => make_provider(...args);
 
 function makeMockReporter() {
     const calls = { telemetry: [] };
@@ -10,6 +15,7 @@ function makeMockReporter() {
     };
 }
 
+/** @returns {any} A partial TextDocument mock. */
 function makeDocument(word, lines, rangeUndefined = false) {
     const lineArray = Array.isArray(lines) ? lines : [lines];
     const range = rangeUndefined ? undefined : {};

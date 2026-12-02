@@ -23,6 +23,7 @@ function makeMockReporter() {
  */
 function captureTerminal(throwOnCreate) {
     const c = { created: false, showCalls: 0 };
+    // @ts-expect-error test stub replaces a vscode API with a partial mock
     vscode.window.createTerminal = (options) => {
         if (throwOnCreate) throw new Error("terminal failed");
         c.created = true;
@@ -208,6 +209,7 @@ suite("open_adams_terminal", () => {
     let originalExistsSync;
     let originalPlatform;
     let originalGetConfiguration;
+    let originalShowErrorMessage;
     let originalShowWarningMessage;
     let tmpDir;
     let fakeContext;
@@ -300,6 +302,7 @@ suite("open_adams_terminal", () => {
         open_adams_terminal(fakeContext, output_channel, null)();
 
         assert.strictEqual(c.created, false, "no terminal should be created");
+        // @ts-expect-error errorMsg is assigned inside a stubbed callback, so TS narrows it to never here
         assert.ok(errorMsg && errorMsg.includes("AdamsSetup.bat"),
             "error message should mention AdamsSetup.bat");
     });

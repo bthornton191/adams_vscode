@@ -36,6 +36,7 @@ suite("Activation Disposal Test Suite", () => {
     suiteSetup(() => {
         // activate() may fire autoLoad commands; keep them away from Adams.
         originalExecuteCommand = vscode.commands.executeCommand;
+        // @ts-expect-error test stub replaces a vscode API with a partial mock
         vscode.commands.executeCommand = () => Promise.resolve();
     });
 

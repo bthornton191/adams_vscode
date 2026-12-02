@@ -1,3 +1,5 @@
+// @ts-nocheck -- this suite replaces vscode/module APIs with partial fakes (OutputChannel, WorkspaceConfiguration,
+// NodeModule, read-only events); typing each fake would add ~37 per-line suppressions.
 /**
  * Tests for src/cmd_lsp_client.ts.js
  *

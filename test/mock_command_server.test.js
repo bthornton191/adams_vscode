@@ -23,6 +23,9 @@ const {
  *
  * `script` is a function (client, events) called on connect; it may write.
  * `onData` is called per chunk with (text, client) so a test can answer "OK".
+ *
+ * @param {number} port
+ * @param {{send?: string, onData?: (text: string, client: import("net").Socket) => void, waitMs?: number, expectReply?: boolean}} [options]
  */
 function talk(port, { send, onData = () => {}, waitMs = 300, expectReply = true } = {}) {
     return new Promise((resolve) => {
@@ -53,6 +56,7 @@ function talk(port, { send, onData = () => {}, waitMs = 300, expectReply = true 
             finish();
         });
         client.on("error", (e) => {
+            // @ts-expect-error Node errors carry `code`; Error has no such property in the typings
             result.error = e.code || e.message;
             // Writing the "OK" ack to a socket the server already closed
             // surfaces as a reset before 'close'; that still means "closed".
@@ -300,6 +304,7 @@ suite("mock_command_server", function () {
                         const probe = new net.Socket();
                         probe.on("error", (e) => {
                             try {
+                                // @ts-expect-error Node errors carry `code`; Error has no such property in the typings
                                 assert.strictEqual(e.code, "ECONNREFUSED");
                                 done();
                             } catch (err) {

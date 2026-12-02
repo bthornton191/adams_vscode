@@ -7,6 +7,8 @@ const fs = require("fs");
  * Wait until Adams View answers on the command server, retrying every 5 s
  * while the connection is refused, times out or is closed early.
  * `done` is called once, on success only.
+ *
+ * @param {(data?: any) => void} [done]
  */
 function waitForAdamsConnection(done = () => {}) {
     evaluate_exp(
@@ -26,7 +28,7 @@ function waitForAdamsConnection(done = () => {}) {
 /**
  * Parents
  * @param {path.ParsedPath} p
- * @param {int} n
+ * @param {number} n
  * @returns {path.ParsedPath}
  */
 function get_parents(p, n) {
@@ -235,7 +237,7 @@ async function logLine(line = "", { logFilePath = null, timeoutMs = 15000 } = {}
             () => finish(new Error(`Adams did not acknowledge log marker '${line}' within ${timeoutMs} ms`)),
             timeoutMs,
         );
-        client.on("error", (err) =>
+        client.on("error", (/** @type {NodeJS.ErrnoException} */ err) =>
             finish(new Error(`Could not send log marker '${line}': ${err.code || err.message}`)),
         );
         client.connect(getPort(), "localhost", () => {

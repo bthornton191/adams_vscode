@@ -122,6 +122,7 @@ function startServer(onMessage) {
         });
         server.listen(0, "127.0.0.1", () =>
             resolve({
+                // @ts-expect-error server.address() is an AddressInfo for a TCP listener
                 port: server.address().port,
                 stop: () =>
                     new Promise((done) => {
@@ -415,6 +416,7 @@ suite("Adams command-server hardening (mock server)", function () {
         function armedTimerDelays(fn) {
             const original = global.setTimeout;
             const delays = [];
+            // @ts-expect-error the setTimeout spy lacks the `__promisify__` member of typeof setTimeout
             global.setTimeout = function (cb, ms, ...rest) {
                 delays.push(ms);
                 return original.call(this, cb, ms, ...rest);

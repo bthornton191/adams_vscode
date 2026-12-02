@@ -183,6 +183,7 @@ suite("cmd_lsp_python resolve_python", () => {
         await new Promise(function (finished) {
             resolve_python({}, api, function () { calls++; finished(); }, { timeout_ms: 1 });
         });
+        // @ts-expect-error resolve_late is assigned inside the promise executor, so TS cannot see it set
         resolve_late(env("/p/python", 3, 12));
         await new Promise(function (r) { setTimeout(r, 10); });
         assert.strictEqual(calls, 1);
@@ -223,6 +224,7 @@ suite("cmd_lsp_python helpers", () => {
         assert.strictEqual(meets_min_python({ major: 4, minor: 0 }), true);
         assert.strictEqual(meets_min_python(undefined), null);
         assert.strictEqual(meets_min_python({ major: 3 }), null);
+        // @ts-expect-error deliberately passes string major/minor to check malformed-version handling
         assert.strictEqual(meets_min_python({ major: "3", minor: "12" }), null);
     });
 

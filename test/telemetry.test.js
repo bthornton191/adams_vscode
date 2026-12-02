@@ -11,6 +11,7 @@ suite("telemetry", () => {
     test("library exports a named TelemetryReporter class (1.x API)", () => {
         // 1.x dropped the default export; a regression to `.default` would be undefined.
         assert.strictEqual(typeof TelemetryReporter, "function");
+        // @ts-expect-error asserts the removed `.default` export is absent, which the typings no longer declare
         assert.strictEqual(require("@vscode/extension-telemetry").default, undefined);
     });
 

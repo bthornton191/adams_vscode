@@ -1,7 +1,5 @@
 const assert = require("assert");
 const fs = require("fs");
-const path = require("path");
-const os = require("os");
 const vscode = require("vscode");
 const { open_view_here } = require("../src/open_view_here.ts.js");
 
@@ -27,6 +25,7 @@ function makeMockReporter() {
  */
 function captureTerminal(throwOnCreate = false) {
     const c = { created: false, sendTextCalls: [] };
+    // @ts-expect-error test stub replaces a vscode API with a partial mock
     vscode.window.createTerminal = (options) => {
         if (throwOnCreate) throw new Error("terminal failed");
         c.created = true;

@@ -96,7 +96,7 @@ function pyRepr(type, value) {
 
 /**
  * Build the description line and data line Adams would send.
- * @param {{type: string, values?: Array, rawData?: string}} result
+ * @param {{type: string, values?: Array, count?: number, rawData?: string}} result
  * @returns {{description: string, data: string}}
  */
 function renderQueryReply(result) {
@@ -192,6 +192,7 @@ function createMockCommandServer() {
 
     function handleCmd(socket, text) {
         const code =
+            // @ts-expect-error cmdCode is number|function; typeof narrowing is lost through the behavior object
             typeof behavior.cmdCode === "function" ? behavior.cmdCode(text) : behavior.cmdCode;
         reply(socket, `cmd: ${code}`);
     }
@@ -301,6 +302,7 @@ function createMockCommandServer() {
          * so clients get ECONNREFUSED. (The port could in theory be grabbed by
          * another process before resume(); acceptable for a loopback test.)
          */
+        /** @param {(...args: any[]) => void} [done] */
         refuse(done = () => {}) {
             for (const s of sockets) {
                 s.destroy();
@@ -314,6 +316,7 @@ function createMockCommandServer() {
         },
 
         /** Undo refuse(): listen again on the same port. */
+        /** @param {(...args: any[]) => void} [done] */
         resume(done = () => {}) {
             if (server && server.listening) {
                 done();
@@ -344,6 +347,7 @@ function createMockCommandServer() {
 function getClosedPort(done) {
     const s = net.createServer();
     s.listen(0, "127.0.0.1", () => {
+        // @ts-expect-error server.address() is an AddressInfo for a TCP listener
         const p = s.address().port;
         s.close(() => done(p));
     });

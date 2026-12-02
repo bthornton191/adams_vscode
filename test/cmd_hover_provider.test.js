@@ -1,6 +1,15 @@
 const assert = require("assert");
 const vscode = require("vscode");
-const { cmd_hover_provider } = require("../src/cmd_hover_provider.ts.js");
+const { cmd_hover_provider: make_provider } = require("../src/cmd_hover_provider.ts.js");
+
+// The tests read `contents[0].value` synchronously; type the provider loosely for that.
+/** @type {(...args: Parameters<typeof make_provider>) => any} */
+const cmd_hover_provider = (...args) => make_provider(...args);
+
+/** First content block of a Hover as text (a MarkdownString in these tests). */
+function hover_text(/** @type {vscode.Hover} */ hover) {
+    return /** @type {vscode.MarkdownString} */ (hover.contents[0]).value;
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -183,7 +192,7 @@ suite("cmd_hover_provider — function hover", () => {
         const result = provider.provideHover(makeDocument("eval(x)", "eval"), pos0, null);
 
         assert.ok(result instanceof vscode.Hover);
-        assert.ok(result.contents[0].value.includes("EVAL"));
+        assert.ok(hover_text(result).includes("EVAL"));
     });
 
     test("returns Hover for '_self' (Adams macro self-reference variable)", () => {
@@ -193,7 +202,7 @@ suite("cmd_hover_provider — function hover", () => {
         const result = provider.provideHover(makeDocument("$_self", "_self"), pos0, null);
 
         assert.ok(result instanceof vscode.Hover);
-        assert.ok(result.contents[0].value.includes("_self"));
+        assert.ok(hover_text(result).includes("_self"));
     });
 
     test("'_self' in command argument context falls through to function hover", () => {
@@ -208,7 +217,7 @@ suite("cmd_hover_provider — function hover", () => {
         const result = provider.provideHover(doc, pos0, null);
 
         assert.ok(result instanceof vscode.Hover);
-        assert.ok(result.contents[0].value.includes("_self"));
+        assert.ok(hover_text(result).includes("_self"));
     });
 
     test("sends telemetry type=function for 'eval'", () => {
@@ -238,7 +247,7 @@ suite("cmd_hover_provider — command hover", () => {
         const result = provider.provideHover(doc, pos0, null);
 
         assert.ok(result instanceof vscode.Hover);
-        assert.ok(result.contents[0].value.includes("marker create"));
+        assert.ok(hover_text(result).includes("marker create"));
     });
 
     test("returns command Hover when hovering the first keyword of a multi-word command", () => {
@@ -249,7 +258,7 @@ suite("cmd_hover_provider — command hover", () => {
         const result = provider.provideHover(doc, pos0, null);
 
         assert.ok(result instanceof vscode.Hover);
-        assert.ok(result.contents[0].value.includes("marker create"));
+        assert.ok(hover_text(result).includes("marker create"));
     });
 
     test("resolves deeply nested 3-word command key", () => {
@@ -259,7 +268,7 @@ suite("cmd_hover_provider — command hover", () => {
         const result = provider.provideHover(doc, pos0, null);
 
         assert.ok(result instanceof vscode.Hover);
-        assert.ok(result.contents[0].value.includes("simulation single_run transient"));
+        assert.ok(hover_text(result).includes("simulation single_run transient"));
     });
 
     test("clash: returns command Hover (not function) for 'center' in 'view center'", () => {
@@ -270,9 +279,9 @@ suite("cmd_hover_provider — command hover", () => {
         const result = provider.provideHover(doc, pos0, null);
 
         assert.ok(result instanceof vscode.Hover);
-        assert.ok(result.contents[0].value.includes("view center"), "Should show command doc");
+        assert.ok(hover_text(result).includes("view center"), "Should show command doc");
         assert.ok(
-            !result.contents[0].value.includes("non-statistical"),
+            !hover_text(result).includes("non-statistical"),
             "Should NOT show function doc",
         );
     });
@@ -286,7 +295,7 @@ suite("cmd_hover_provider — command hover", () => {
         const result = provider.provideHover(doc, pos0, null);
 
         assert.ok(result instanceof vscode.Hover);
-        assert.ok(result.contents[0].value.toLowerCase().includes("center"));
+        assert.ok(hover_text(result).toLowerCase().includes("center"));
     });
 
     test("returns undefined for argument name (not part of command key)", () => {
@@ -330,7 +339,7 @@ suite("cmd_hover_provider — command hover", () => {
         const result = provider.provideHover(doc, pos0, null);
 
         assert.ok(result instanceof vscode.Hover);
-        assert.ok(result.contents[0].value.includes("marker create"));
+        assert.ok(hover_text(result).includes("marker create"));
     });
 
     test("sends telemetry with type=command and matched key", () => {
@@ -369,7 +378,7 @@ suite("cmd_hover_provider — abbreviation resolution", () => {
         const result = provider.provideHover(doc, pos0, null);
 
         assert.ok(result instanceof vscode.Hover);
-        assert.ok(result.contents[0].value.includes("marker create"));
+        assert.ok(hover_text(result).includes("marker create"));
     });
 
     test("abbreviated second token resolves: 'marker cr' → 'marker create'", () => {
@@ -378,7 +387,7 @@ suite("cmd_hover_provider — abbreviation resolution", () => {
         const result = provider.provideHover(doc, pos0, null);
 
         assert.ok(result instanceof vscode.Hover);
-        assert.ok(result.contents[0].value.includes("marker create"));
+        assert.ok(hover_text(result).includes("marker create"));
     });
 
     test("'var set' → 'variable set'", () => {
@@ -387,7 +396,7 @@ suite("cmd_hover_provider — abbreviation resolution", () => {
         const result = provider.provideHover(doc, pos0, null);
 
         assert.ok(result instanceof vscode.Hover);
-        assert.ok(result.contents[0].value.includes("variable set"));
+        assert.ok(hover_text(result).includes("variable set"));
     });
 
     test("hovering abbreviated first token of 'var set' works", () => {
@@ -396,7 +405,7 @@ suite("cmd_hover_provider — abbreviation resolution", () => {
         const result = provider.provideHover(doc, pos0, null);
 
         assert.ok(result instanceof vscode.Hover);
-        assert.ok(result.contents[0].value.includes("variable set"));
+        assert.ok(hover_text(result).includes("variable set"));
     });
 
     test("too-short prefix (below min_prefix) returns undefined", () => {
@@ -449,7 +458,7 @@ suite("cmd_hover_provider — abbreviation resolution", () => {
         const result = provider.provideHover(doc, pos0, null);
 
         assert.ok(result instanceof vscode.Hover);
-        assert.ok(result.contents[0].value.includes("variable set"));
+        assert.ok(hover_text(result).includes("variable set"));
     });
 
     test("argument name is not matched (startsWith does not false-positive)", () => {

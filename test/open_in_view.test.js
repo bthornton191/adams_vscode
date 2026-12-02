@@ -30,6 +30,7 @@ function makeMockReporter() {
  */
 function captureTerminal(throwOnCreate = false) {
     const c = { created: false, sendTextCalls: [] };
+    // @ts-expect-error test stub replaces a vscode API with a partial mock
     vscode.window.createTerminal = (options) => {
         if (throwOnCreate) throw new Error("terminal failed");
         c.created = true;
