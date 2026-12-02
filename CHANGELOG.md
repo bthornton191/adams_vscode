@@ -88,6 +88,11 @@
     - [Improvements to the Adams View Python stub files](#improvements-to-the-adams-view-python-stub-files)
     - [Improvements to Debugger](#improvements-to-debugger)
 
+## [Unreleased]
+
+- **Fixed** `pytest` in `adams-cmd-lsp` now skips cleanly when `pygls`/`lsprotocol` are missing instead of erroring at collection (`tests/test_completion.py`, `tests/test_macro_param_navigation.py`).
+- **Changed** removed the unused `asyncio_mode` pytest option and `pytest-asyncio` dev dependency (no test is async); added `pytest-cov`. Documented the dev-environment setup (Python >= 3.11 venv) in `adams-cmd-lsp/README.md`.
+
 ## 2.5.1 (December 1st 2026)
 
 - **Fixed** the Marketplace rejected 2.5.0 because the extension icon (`images/adams.png`, 1228x1225) exceeded its 1024x1024 limit. The icon is now 512x512. 2.5.0 was never published; 2.5.1 is its first Marketplace release.

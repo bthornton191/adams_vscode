@@ -559,8 +559,10 @@ class TestParamRefCompletion:
     """$param reference completions — triggered by '$' anywhere on the line."""
 
     def _make_params(self, uri, line, character,
-                     trigger_kind=types.CompletionTriggerKind.TriggerCharacter,
+                     trigger_kind=None,
                      trigger_char="$"):
+        if trigger_kind is None:
+            trigger_kind = types.CompletionTriggerKind.TriggerCharacter
         return types.CompletionParams(
             text_document=types.TextDocumentIdentifier(uri=uri),
             position=types.Position(line=line, character=character),
@@ -776,8 +778,10 @@ class TestParamDefinitionCompletion:
     """Completions on !$param_name:qualifier lines."""
 
     def _make_params(self, uri, line, character,
-                     trigger_kind=types.CompletionTriggerKind.TriggerCharacter,
+                     trigger_kind=None,
                      trigger_char="="):
+        if trigger_kind is None:
+            trigger_kind = types.CompletionTriggerKind.TriggerCharacter
         return types.CompletionParams(
             text_document=types.TextDocumentIdentifier(uri=uri),
             position=types.Position(line=line, character=character),
