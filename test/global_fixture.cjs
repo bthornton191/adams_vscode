@@ -97,11 +97,15 @@ function checkIfCommandServerRunning(done = (running) => {}) {
  * @param {Function} done - Callback function that takes the current working directory as an argument
  * @returns {String} - The current working directory of the command server
  */
-function getCwdOfRunningCommandServer(done = (cwd) => {}) {
+function getCwdOfRunningCommandServer(done = (cwd, err) => {}) {
     evaluate_exp(
         "getcwd()",
         () => {},
-        (result) => {
+        (result, err) => {
+            if (err) {
+                done(undefined, err);
+                return;
+            }
             done(path.resolve(result));
         },
     );
