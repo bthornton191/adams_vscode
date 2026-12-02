@@ -101,6 +101,7 @@
   - `load_stub_files` is now sent after the settings update succeeds (previously before it), once per setting changed, and a failed update is reported with `error_category: settings_update_failed`. The `path` property is **removed** (it contained the user's home directory).
   - `add_adams_site_packages_to_extraPaths` / `_to_autoComplete`: same: sent after the update, `path` **removed**, failures reported.
   - `aview_no_processes_found` gains `outcome: "fail"` and `error_category: "no_aview_process"`.
+  - `extension_activated` gains `adams_version` (version folder of `msc-adams.adamsLaunchCommand` only, never the path; `none` / `unparsed` otherwise), `adams_launch_kind`, `ui_language`, `workspace_kind`, `has_cmd_files_open`, `has_python_open`, `python_extension_present` and measurement `activation_ms`.
 
 ## 2.5.1 (December 1st 2026)
 

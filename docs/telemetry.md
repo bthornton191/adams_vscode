@@ -161,7 +161,23 @@ was actually added.
 ### `extension_activated`
 * Properties: `schema_loaded`, `lsp_enabled`, `has_custom_launch_command`,
   `auto_load_stubfiles`, `auto_load_site_packages` (all `"true"` | `"false"`).
-* Measurements: `function_doc_count`, `command_doc_count`.
+* Activation context (built by `src/activation_context.ts.js`; every lookup is
+  guarded, so collecting it cannot break activation):
+  * `adams_version`: the version folder of `msc-adams.adamsLaunchCommand`, e.g.
+    `2023_4_1`, `2026_1`, `2026_2_ga`, `2026_2_RC-011803`. Only a folder name
+    matching the release pattern (`YYYY_N[_N]` with an optional `_ga`, `_RC-*` or
+    `_Beta-*` suffix) is ever sent. `none` if the setting is unset (or still the
+    default `mdi.bat`); `unparsed` if no version-like folder is found. The path
+    itself is never sent.
+  * `adams_launch_kind`: `unset` | `mdi_bat` (file name `mdi.bat` / `mdi`) | `other`.
+  * `ui_language`: `vscode.env.language` (e.g. `en`, `de`, `zh-cn`, `ja`).
+  * `workspace_kind`: `none` | `folder` | `multi_root`.
+  * `has_cmd_files_open`, `has_python_open`: `"true"` | `"false"`; whether an open
+    text document has the `adams_cmd` / `python` language id. Only the already
+    open documents are checked; the workspace is not scanned.
+  * `python_extension_present`: `"true"` | `"false"`; `ms-python.python` is installed.
+* Measurements: `function_doc_count`, `command_doc_count`, `activation_ms`
+  (milliseconds from `activate()` entry to the event).
 
 ### `resource_load_failed` (error)
 A bundled resource could not be read at activation.
