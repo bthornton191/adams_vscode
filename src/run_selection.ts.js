@@ -3,7 +3,7 @@ const fs = require("fs");
 const net = require("net");
 const temp = require("temp").track();
 const { getPort } = require("./aview.ts.js");
-const { start_timer, send_error } = require("./telemetry_events.ts.js");
+const { start_timer, send_event } = require("./telemetry_events.ts.js");
 
 const sub_lib_name = vscode.workspace
     .getConfiguration("msc-adams")
@@ -41,9 +41,43 @@ function run_selection(output_channel, entire_file = false, reporter = null, don
 
         function runScript(done) {
             let cmd = getAviewCommand(editor, text, entire_file, reporter);
-            sendAviewCommands(output_channel, cmd, done, reporter);
+            sendAviewCommands(output_channel, cmd, done, reporter, {
+                language: editor.document.languageId,
+                mode: entire_file ? "file" : "selection",
+            });
         }
     };
+}
+
+/**
+ * Classify a socket error into a fixed category for telemetry. Looks at
+ * `err.code`, then at the inner errors of an `AggregateError` (Node's
+ * connect to "localhost" fails with one when both IPv4 and IPv6 fail).
+ *
+ * @param {Error} err
+ * @returns {"refused"|"reset"|"timeout"|"other"}
+ */
+function connection_error_category(err) {
+    let code = err && err.code;
+    if (!code && err && Array.isArray(err.errors)) {
+        const inner = err.errors.find((e) => e && e.code);
+        code = inner && inner.code;
+    }
+    if (code === "ECONNREFUSED") return "refused";
+    if (code === "ECONNRESET" || code === "ECONNABORTED") return "reset";
+    if (code === "ETIMEDOUT") return "timeout";
+    return "other";
+}
+
+/**
+ * Parse Adams' reply to a `cmd` request ("cmd: <int>").
+ *
+ * @param {string} reply
+ * @returns {string} the integer as a string, or "unparsed"
+ */
+function adams_reply_code(reply) {
+    const m = /^\s*cmd:\s*(-?\d+)/.exec(reply);
+    return m ? m[1] : "unparsed";
 }
 
 /**
@@ -95,7 +129,13 @@ function getAviewCommand(editor, text, entire_file, reporter = null) {
  * @param {function} done
  * @returns {void}
  */
-function sendAviewCommands(output_channel, cmd, done, reporter = null) {
+function sendAviewCommands(output_channel, cmd, done, reporter = null, info = {}) {
+    const timer = start_timer();
+    const props = {
+        language: info.language === "python" ? "python" : "adams_cmd",
+        mode: info.mode === "file" ? "file" : "selection",
+    };
+    let reported = false;
     const client = new net.Socket();
     client.connect(getPort(), "localhost", function () {
         output_channel.appendLine(`Sending command to Adams View: ${cmd}`);
@@ -104,11 +144,32 @@ function sendAviewCommands(output_channel, cmd, done, reporter = null) {
 
     client.on("data", function (data) {
         // If the data is not "cmd: 0" print an error message
-        if (data.toString() != "cmd: 0") {
+        const reply_ok = data.toString() == "cmd: 0";
+        if (!reply_ok) {
             console.error("Unexpected response from Adams View: " + data.toString());
             vscode.window.showErrorMessage(
                 `The following command could not be run in Adams View: ${cmd}`,
             );
+        }
+        if (!reported) {
+            reported = true;
+            if (reply_ok) {
+                timer.ok(reporter, "run_result", props);
+            } else {
+                // Only the parsed integer is sent, never the reply text or the command.
+                const code = adams_reply_code(data.toString());
+                timer.fail(reporter, "sendAviewCommands", "adams_rejected", {
+                    ...props,
+                    error_type: "adams_rejected",
+                    adams_reply_code: code,
+                });
+                send_event(
+                    reporter,
+                    "run_result",
+                    { ...props, outcome: "adams_rejected", adams_reply_code: code },
+                    { duration_ms: timer.elapsed_ms() },
+                );
+            }
         }
         // kill client after server's response
         client.destroy();
@@ -128,10 +189,21 @@ function sendAviewCommands(output_channel, cmd, done, reporter = null) {
                 "Please ensure that Adams View is open and the Command Server is running. " +
                 "You can start the command server in Adams View by going to Tools>Command Server.",
         );
-        send_error(reporter, "sendAviewCommands", {
-            error_type: "connection",
-            error_message: err.toString(),
-        });
+        if (!reported) {
+            reported = true;
+            const category = connection_error_category(err);
+            timer.fail(reporter, "sendAviewCommands", category, {
+                ...props,
+                error_type: "connection",
+                error_message: err.toString(),
+            });
+            send_event(
+                reporter,
+                "run_result",
+                { ...props, outcome: "connection_failed", error_category: category },
+                { duration_ms: timer.elapsed_ms() },
+            );
+        }
         done();
     });
 }
@@ -286,3 +358,6 @@ exports.run_selection = run_selection;
 exports.createLibIfNotExist = createLibIfNotExist;
 exports.sub_lib_name = sub_lib_name;
 exports.format_adams_cmd = format_adams_cmd;
+exports.sendAviewCommands = sendAviewCommands;
+exports.connection_error_category = connection_error_category;
+exports.adams_reply_code = adams_reply_code;
