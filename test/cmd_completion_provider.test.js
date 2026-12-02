@@ -129,12 +129,19 @@ suite("cmd_completion_provider", () => {
         const commands = { "marker create": ["marker_name", "location"] };
         const provider = cmd_completion_provider(new Map(), commands, {}, new Map(), session);
 
+        const at_end = (text) => new vscode.Position(0, text.length);
+
         // argument names after a complete command
-        provider.provideCompletionItems(makeDocument("marker create ", "") , position, null, {});
+        provider.provideCompletionItems(
+            makeDocument("", "marker create "),
+            at_end("marker create "),
+            null,
+            {},
+        );
         // command words on a fresh line
-        provider.provideCompletionItems(makeDocument("mark", "mark"), position, null, {});
+        provider.provideCompletionItems(makeDocument("mark", "mark"), at_end("mark"), null, {});
         // nothing matches
-        provider.provideCompletionItems(makeDocument("qqq", "qqq"), position, null, {});
+        provider.provideCompletionItems(makeDocument("qqq", "qqq"), at_end("qqq"), null, {});
 
         session.flush("manual");
         const meas = reporter.calls.telemetry[0][2];
