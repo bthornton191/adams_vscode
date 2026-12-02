@@ -16,6 +16,12 @@ const MACRO_RESTART_KEYS = [
     "msc-adams.linter.pythonPath",
 ];
 
+const {
+    get_python_environments_api,
+    resolve_python,
+    same_python_path,
+} = require("./cmd_lsp_python.ts.js");
+
 /**
  * Creates and manages the Adams CMD LSP client.
  *
@@ -27,14 +33,24 @@ const MACRO_RESTART_KEYS = [
  *
  * @param {import("vscode").OutputChannel} output_channel
  * @param {object|null} reporter
+ * @param {object} [opts]
+ * @param {() => (object|undefined)} [opts.get_python_api]  returns the Python
+ *        extension's `environments` API (default: looked up from `vscode.extensions`).
+ *        Injectable so tests can stub it.
  * @returns {{ start: Function, stop: Function }}
  */
-function cmd_lsp_client(output_channel, reporter) {
+function cmd_lsp_client(output_channel, reporter, opts) {
     const vscode = require("vscode");
     const path = require("path");
     const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
+    const get_python_api =
+        (opts && opts.get_python_api) || function () { return get_python_environments_api(vscode); };
 
     let client = null;
+    /** @type {string|null} Interpreter the current client was launched with. */
+    let current_python_path = null;
+    /** @type {import("vscode").Disposable|null} */
+    let python_env_listener = null;
     /** @type {import("vscode").Disposable[]} */
     let macro_watchers = [];
     /** @type {import("vscode").Disposable|null} */
@@ -88,6 +104,23 @@ function cmd_lsp_client(output_channel, reporter) {
             });
     }
 
+    function _log(message) {
+        output_channel.appendLine(`[${new Date().toLocaleTimeString()}] ${message}`);
+    }
+
+    /** Inputs for resolve_python(), read at call time so setting changes are honoured. */
+    function _python_config() {
+        const config = vscode.workspace.getConfiguration("msc-adams");
+        const folders = vscode.workspace.workspaceFolders;
+        return {
+            explicit_python: config.get("linter.pythonPath"),
+            default_interpreter_path: vscode.workspace
+                .getConfiguration("python")
+                .get("defaultInterpreterPath"),
+            folder_uri: folders && folders.length > 0 ? folders[0].uri : undefined,
+        };
+    }
+
     function _start_client(context) {
         const config = vscode.workspace.getConfiguration("msc-adams");
         if (!config.get("linter.enabled")) {
@@ -100,18 +133,27 @@ function cmd_lsp_client(output_channel, reporter) {
             return;
         }
 
-        // Find Python interpreter — prefer the extension setting, fall back to
-        // the Python extension's default, then bare "python".
-        const explicit_python = config.get("linter.pythonPath");
-        const extension_python = vscode.workspace
-            .getConfiguration("python")
-            .get("defaultInterpreterPath");
-        const python_path = explicit_python || extension_python || "python";
-        const python_path_source = explicit_python
-            ? "explicit"
-            : extension_python
-              ? "python_extension"
-              : "default";
+        // Find the Python interpreter: msc-adams.linter.pythonPath, then the
+        // Python extension's active environment (Python >= 3.11 only), then
+        // python.defaultInterpreterPath, then bare "python". Resolution can be
+        // async, so bail out if a newer restart/stop took over meanwhile.
+        const generation = restart_generation;
+        resolve_python(_python_config(), get_python_api(), function (resolution) {
+            if (generation !== restart_generation) {
+                return;
+            }
+            _launch_client(context, config, resolution);
+        });
+    }
+
+    function _launch_client(context, config, resolution) {
+        const python_path = resolution.path;
+        const python_path_source = resolution.source;
+        resolution.skipped.forEach(function (reason) {
+            _log(`Skipped Python extension interpreter: ${reason}`);
+        });
+        _log(`Using Python interpreter ${python_path} (source: ${python_path_source})`);
+        current_python_path = python_path;
         if (reporter) {
             reporter.sendTelemetryEvent("lsp_python_path_resolved", {
                 source: python_path_source,
@@ -240,6 +282,50 @@ function cmd_lsp_client(output_channel, reporter) {
             }
         });
         context.subscriptions.push(config_listener);
+
+        _watch_python_environment(context);
+    }
+
+    /**
+     * Restart the server when the user switches the Python extension's active
+     * environment, unless msc-adams.linter.pythonPath pins the interpreter or the
+     * newly resolved interpreter is the one already in use.
+     */
+    function _watch_python_environment(context) {
+        const api = get_python_api();
+        if (!api || typeof api.onDidChangeActiveEnvironmentPath !== "function") {
+            return;
+        }
+        python_env_listener = api.onDidChangeActiveEnvironmentPath(function () {
+            const py_config = _python_config();
+            if (py_config.explicit_python) {
+                return; // pinned by msc-adams.linter.pythonPath
+            }
+            if (
+                !vscode.workspace.getConfiguration("msc-adams").get("linter.enabled") ||
+                !current_python_path
+            ) {
+                return;
+            }
+            const generation = restart_generation;
+            resolve_python(py_config, get_python_api(), function (resolution) {
+                if (generation !== restart_generation) {
+                    return;
+                }
+                if (same_python_path(resolution.path, current_python_path)) {
+                    return;
+                }
+                _log(
+                    `Python environment changed (${current_python_path} -> ${resolution.path}, ` +
+                        `source: ${resolution.source}) — restarting language server`,
+                );
+                if (reporter) {
+                    reporter.sendTelemetryEvent("lsp_restarted", { reason: "python_env_change" });
+                }
+                _restart(context);
+            });
+        });
+        context.subscriptions.push(python_env_listener);
     }
 
     function stop() {
@@ -249,6 +335,12 @@ function cmd_lsp_client(output_channel, reporter) {
             config_listener.dispose();
             config_listener = null;
         }
+        if (python_env_listener) {
+            python_env_listener.dispose();
+            python_env_listener = null;
+        }
+        // Cancel any in-flight interpreter resolution so it can't start a client.
+        restart_generation++;
         if (client) {
             return client.stop();
         }
