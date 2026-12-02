@@ -91,6 +91,29 @@ function getLatestAdamsVersions(env = process.env, platform = process.platform) 
     return win ? p.join(adams_path, latest, "common", "mdi.bat") : p.join(adams_path, latest, "mdi");
 }
 
+// Suites that need a live Adams View (command server) or a real Adams install
+// are named `*.adams.test.js`. Everything else is a unit suite: it runs with no
+// Adams, no ADAMS_* env vars and no global fixture (`npm run test:unit`).
+const ADAMS_SUITE_SUFFIX = ".adams.test.js";
+
+/**
+ * List the test files for a run, absolute paths, sorted.
+ *
+ * @param {{unitOnly?: boolean}} [options] - unitOnly drops `*.adams.test.js`
+ * @param {string} [dir] - Test directory (defaults to this folder)
+ * @returns {string[]}
+ */
+function listTestFiles({ unitOnly = false } = {}, dir = __dirname) {
+    return fs
+        .readdirSync(dir)
+        .filter((f) => f.endsWith(".test.js"))
+        .filter((f) => !(unitOnly && f.endsWith(ADAMS_SUITE_SUFFIX)))
+        .sort()
+        .map((f) => path.join(dir, f));
+}
+
 exports.waitForAdamsConnection = waitForAdamsConnection;
 exports.get_parents = get_parents;
 exports.getLatestAdamsVersions = getLatestAdamsVersions;
+exports.listTestFiles = listTestFiles;
+exports.ADAMS_SUITE_SUFFIX = ADAMS_SUITE_SUFFIX;
