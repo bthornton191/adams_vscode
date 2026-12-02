@@ -1,7 +1,8 @@
 const path = require("path");
 const vscode = require("vscode");
 const { create_reporter } = require("./telemetry.ts.js");
-const { send_event, send_error } = require("./telemetry_events.ts.js");
+const { send_error } = require("./telemetry_events.ts.js");
+const { send_extension_activated } = require("./activation_context.ts.js");
 const fs = require("fs");
 const { open_in_view } = require("./open_in_view.ts");
 const { open_view_here } = require("./open_view_here.ts.js");
@@ -26,6 +27,7 @@ const output_channel = vscode.window.createOutputChannel("MSC Adams");
  * @param {vscode.ExtensionContext} context
  */
 function activate(context, enableTelemetry = true, skipCommandRegistration = false) {
+    const activation_started_at = Date.now();
     // Telemetry
     let reporter = null;
     if (enableTelemetry) {
@@ -313,9 +315,10 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     output_channel.appendLine(`[${new Date().toLocaleTimeString()}] MSC Adams Extension Activated`);
     if (reporter) {
         const config = vscode.workspace.getConfiguration("msc-adams");
-        send_event(
+        send_extension_activated(
             reporter,
-            "extension_activated",
+            vscode,
+            activation_started_at,
             {
                 schema_loaded: String(!!command_tree),
                 lsp_enabled: String(!!config.get("linter.enabled")),
