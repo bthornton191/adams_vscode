@@ -36,8 +36,8 @@ users at level `all`.
 launch commands (`open_view_here`, `open_in_view`, `open_adams_terminal`,
 `run_solver`) that is when the terminal was created and the command text was
 sent, **not** when Adams finished starting. For `run_file` / `run_selection` it
-is the time to build the command; it does not include Adams' reply (that is
-card "Telemetry 4/6"'s job).
+is the time to build the command; it does not include Adams' reply. The reply is
+reported separately by `run_result` (below).
 
 ### Why every event carries `schema`
 
@@ -106,14 +106,40 @@ Explorer: "Debug in Adams Solver" on an `.acf`.
 
 ### `run_file`, `run_selection`
 "Run File / Selection in Adams View". Sent when the command is built, before
-Adams answers; there is no failure variant yet.
+Adams answers; there is no failure variant. They are unchanged so the dashboard
+history stays continuous: they count *attempts*. The outcome is the separate
+`run_result` event (below).
 * ok: `language` (`adams_cmd` | `python`); for `adams_cmd` also
   `has_self_substitution` (`"true"` | `"false"`).
 
+### `run_result`
+Added by "Telemetry 4/6". Sent once per Run File / Selection when Adams'
+command server answers or the connection fails. Design choice: a **new event**
+alongside the unchanged build-time `run_file` / `run_selection`, rather than
+moving those events to reply time (which would change what they count).
+* `outcome`: `ok` (reply `cmd: 0`) | `adams_rejected` (any other reply) |
+  `connection_failed` (socket error).
+* `language` (`adams_cmd` | `python`), `mode` (`file` | `selection`).
+* `adams_reply_code`: when rejected, the integer after `cmd:` (e.g. `"1"`), or
+  `unparsed`. The reply text is never sent.
+* `error_category`: when `connection_failed`, `refused` | `reset` | `timeout` |
+  `other`.
+* Measurement `duration_ms`: from the start of the send to the reply (or error).
+* A usage event, so like all usage events it only reaches Azure at telemetry
+  level `all`; the `sendAviewCommands` error event below carries failures at
+  level `error`.
+
 ### `sendAviewCommands` (error)
-Socket error talking to Adams' command server from Run File / Selection.
-* `error_type` = `connection`, `error_message` (the socket error string).
-  No `outcome` / `error_category` / `duration_ms` yet (card "Telemetry 4/6").
+Failure talking to Adams' command server from Run File / Selection. Sent with
+`run_result`, at most once per run.
+* Adams rejected the command: `error_type` = `adams_rejected`,
+  `adams_reply_code`, `language`, `mode`, `outcome` = `fail`, `error_category` =
+  `adams_rejected`. The command text and file path are never sent.
+* Socket error: `error_type` = `connection`, `error_message` (the socket error
+  string, unchanged), `language`, `mode`, `outcome` = `fail`, `error_category` =
+  `refused` | `reset` | `timeout` | `other`, from `err.code` or, for an
+  `AggregateError` (IPv4 and IPv6 both failed), the first inner error with a code.
+* Measurement `duration_ms`.
 
 ### `aview_debugger_attaching`
 "Debug Python Script in Adams", just before `vscode.debug.startDebugging`.
