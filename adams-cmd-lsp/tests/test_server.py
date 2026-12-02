@@ -5335,3 +5335,189 @@ def test_did_change_configuration_invalid_severity_ignored(monkeypatch, _reset_m
         settings={"msc-adams": {"linter": {"severity": bad}}}
     ))
     assert srv._min_severity == "warning"
+
+
+
+# ---------------------------------------------------------------------------
+# did_change_configuration: live udePaths / udeIgnorePaths / macroIgnorePaths,
+# replace-mode rescans, no rescan for restart keys (macroPaths)
+# ---------------------------------------------------------------------------
+
+_UDE_INSTANCE_DOC = (
+    "assembly create instance definition_name=.lib.cfg_ude instance_name=.m.i1\n"
+    "variable modify variable_name=.m.i1.k real_value=1\n"
+)
+
+
+def _cfg(**linter):
+    return types.DidChangeConfigurationParams(settings={"msc-adams": {"linter": linter}})
+
+
+def _cfg_env(monkeypatch, tmp_path, docs=None):
+    """Mock server recording published diagnostic codes; spy on _start_workspace_scan."""
+    published = {}
+    server = _make_scan_server(tmp_path, docs)
+    server.text_document_publish_diagnostics = (
+        lambda p: published.__setitem__(p.uri, [d.code for d in p.diagnostics])
+    )
+    monkeypatch.setattr(srv, "server", server)
+    monkeypatch.setattr(srv, "_workspace_roots", [str(tmp_path)])
+    calls = []
+    real = srv._start_workspace_scan
+
+    def spy(paths, **kw):
+        calls.append(kw)
+        return real(paths, **kw)
+
+    monkeypatch.setattr(srv, "_start_workspace_scan", spy)
+    return published, calls
+
+
+def _write_ude(path, name="cfg_ude"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_UDE.format(name), encoding="utf-8")
+
+
+def test_udepaths_change_triggers_one_ude_scan_and_clears_diagnostic(tmp_path, monkeypatch, scan_state):
+    _write_ude(tmp_path / "ud" / "defs.cmd")
+    uri = "file:///C:/x/open.cmd"
+    published, calls = _cfg_env(monkeypatch, tmp_path, {uri: _UDE_INSTANCE_DOC})
+    monkeypatch.setattr(srv, "_ude_patterns", ["nothing/*.cmd"])
+    srv._validate_document(uri, _UDE_INSTANCE_DOC)
+    assert "I202" in published[uri]  # UDE unknown: instance child unresolved
+
+    srv.did_change_configuration(_cfg(udePaths=["ud/*.cmd"]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+
+    assert len(calls) == 1 and calls[0]["scan_udes"] is True
+    assert calls[0]["replace"] is True and calls[0]["build_index"] is False
+    assert srv._ude_registry.lookup(".lib.cfg_ude") is not None
+    assert "I202" not in published[uri]
+
+
+def test_removing_ude_pattern_removes_registered_ude(tmp_path, monkeypatch, scan_state):
+    _write_ude(tmp_path / "ud" / "defs.cmd")
+    _cfg_env(monkeypatch, tmp_path)
+    srv.did_change_configuration(_cfg(udePaths=["ud/*.cmd"]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._ude_registry.lookup(".lib.cfg_ude") is not None
+    srv.did_change_configuration(_cfg(udePaths=["other/*.cmd"]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._ude_registry.lookup(".lib.cfg_ude") is None
+
+
+def test_adding_ude_ignore_removes_registered_ude(tmp_path, monkeypatch, scan_state):
+    _write_ude(tmp_path / "ud" / "defs.cmd")
+    _cfg_env(monkeypatch, tmp_path)
+    srv.did_change_configuration(_cfg(udePaths=["ud/*.cmd"]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._ude_registry.lookup(".lib.cfg_ude") is not None
+    srv.did_change_configuration(_cfg(udeIgnorePaths=["ud/*"]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._ude_registry.lookup(".lib.cfg_ude") is None
+
+
+def test_adding_macro_ignore_removes_registered_macro(tmp_path, monkeypatch, scan_state):
+    (tmp_path / "m").mkdir()
+    (tmp_path / "m" / "t.mac").write_text("!USER_ENTERED_COMMAND cdm gone_soon\n", encoding="utf-8")
+    _cfg_env(monkeypatch, tmp_path)
+    srv._start_workspace_scan([str(tmp_path)], build_index=False)
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._macro_registry.has_command("cdm gone_soon")
+    srv.did_change_configuration(_cfg(macroIgnorePaths=["m/*"]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert not srv._macro_registry.has_command("cdm gone_soon")
+
+
+def test_config_rescan_keeps_open_buffer_definitions(tmp_path, monkeypatch, scan_state):
+    """Replace drops disk-only entries, but a matching open buffer is re-applied."""
+    on_disk = tmp_path / "ud" / "defs.cmd"
+    _write_ude(on_disk)
+    other = tmp_path / "ud" / "buf.cmd"
+    other.write_text("! placeholder\n", encoding="utf-8")
+    _cfg_env(monkeypatch, tmp_path, {other.as_uri(): _UDE.format("buffer_ude")})
+    srv.did_change_configuration(_cfg(udePaths=["ud/*.cmd"]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._ude_registry.lookup(".lib.buffer_ude") is not None
+    assert srv._ude_registry.lookup(".lib.cfg_ude") is not None
+    srv.did_change_configuration(_cfg(udeIgnorePaths=["ud/defs.cmd"]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._ude_registry.lookup(".lib.buffer_ude") is not None
+    assert srv._ude_registry.lookup(".lib.cfg_ude") is None
+
+
+def test_ignore_change_rebuilds_reference_index(tmp_path, monkeypatch, scan_state):
+    (tmp_path / "skip").mkdir()
+    (tmp_path / "skip" / "a.mac").write_text("!USER_ENTERED_COMMAND cdm idx_mac\n", encoding="utf-8")
+    (tmp_path / "skip" / "b.cmd").write_text(
+        "part create rigid_body name_and_position part_name = .m.idx_part\n", encoding="utf-8")
+    (tmp_path / "keep.cmd").write_text(
+        "part create rigid_body name_and_position part_name = .m.keep_part\n", encoding="utf-8")
+    _, calls = _cfg_env(monkeypatch, tmp_path)
+    srv._build_index_for_workspace([str(tmp_path)])
+    assert srv._object_index.get_definitions(".m.idx_part")
+    assert any(f.endswith("a.mac") for f in srv._macro_index.all_files())
+
+    srv.did_change_configuration(_cfg(udeIgnorePaths=["skip/*"]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert calls[-1]["build_index"] is True
+    assert srv._object_index.get_definitions(".m.idx_part") == []
+    assert srv._object_index.get_definitions(".m.keep_part")
+
+    # macroIgnorePaths takes the same path (the index drops ignored .mac files)
+    srv.did_change_configuration(_cfg(udeIgnorePaths=[]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert any(f.endswith("a.mac") for f in srv._macro_index.all_files())
+    srv.did_change_configuration(_cfg(macroIgnorePaths=["skip/*"]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert calls[-1]["build_index"] is True
+    assert not any(f.endswith("a.mac") for f in srv._macro_index.all_files())
+
+
+def test_ude_paths_only_change_does_not_rebuild_index(tmp_path, monkeypatch, scan_state):
+    _, calls = _cfg_env(monkeypatch, tmp_path)
+    srv.did_change_configuration(_cfg(udePaths=["ud/*.cmd"]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert len(calls) == 1 and calls[0]["build_index"] is False
+
+
+def test_empty_ude_paths_falls_back_to_defaults(tmp_path, monkeypatch, scan_state):
+    from adams_cmd_lsp.ude import DEFAULT_UDE_PATTERNS
+    _write_ude(tmp_path / "defs.cmd")
+    _cfg_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(srv, "_ude_patterns", ["nothing/*.cmd"])
+    srv.did_change_configuration(_cfg(udePaths=[]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._ude_patterns == list(DEFAULT_UDE_PATTERNS)
+    assert srv._ude_registry.lookup(".lib.cfg_ude") is not None
+
+
+def test_ude_change_with_scan_disabled_does_not_scan_udes(tmp_path, monkeypatch, scan_state):
+    """UDE scanning stays gated on scanWorkspaceMacros: patterns are stored, nothing scanned."""
+    _write_ude(tmp_path / "ud" / "defs.cmd")
+    _, calls = _cfg_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(srv, "_scan_workspace_macros", False)
+    srv.did_change_configuration(_cfg(udePaths=["ud/*.cmd"]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._ude_patterns == ["ud/*.cmd"]
+    assert len(srv._ude_registry) == 0
+    assert calls == []
+
+
+def test_macro_paths_change_skips_live_rescan(tmp_path, monkeypatch, scan_state):
+    """macroPaths is a client restart key; rescanning on the doomed server is wasted work."""
+    (tmp_path / "m").mkdir()
+    (tmp_path / "m" / "t.mac").write_text("!USER_ENTERED_COMMAND cdm via_paths\n", encoding="utf-8")
+    _, calls = _cfg_env(monkeypatch, tmp_path)
+    srv.did_change_configuration(_cfg(macroPaths=["m/*.mac"]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    assert srv._macro_patterns == ["m/*.mac"]
+    assert calls == []
+
+
+def test_repeated_identical_ude_paths_does_not_rescan(tmp_path, monkeypatch, scan_state):
+    _, calls = _cfg_env(monkeypatch, tmp_path)
+    srv.did_change_configuration(_cfg(udePaths=["ud/*.cmd"]))
+    assert srv.wait_for_workspace_scan(timeout=10)
+    srv.did_change_configuration(_cfg(udePaths=["ud/*.cmd"], showMacroHint=False))
+    assert len(calls) == 1
