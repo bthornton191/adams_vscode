@@ -60,30 +60,21 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     // ---------------------------------------------------------------------------
     // Link Provider
     // ---------------------------------------------------------------------------
-    vscode.languages.registerDocumentLinkProvider(
-        { scheme: "file", language: "adams_cmd" },
-        link_provider(reporter),
-    );
-    vscode.languages.registerDocumentLinkProvider(
-        { scheme: "file", language: "adams_adm" },
-        link_provider(reporter),
-    );
-    vscode.languages.registerDocumentLinkProvider(
-        { scheme: "file", language: "adams_acf" },
-        link_provider(reporter),
-    );
-    vscode.languages.registerDocumentLinkProvider(
-        { scheme: "file", language: "adams_msg" },
-        link_provider(reporter),
-    );
-    vscode.languages.registerDocumentLinkProvider(
-        { scheme: "file", language: "adams_log" },
-        link_provider(reporter),
-    );
-    vscode.languages.registerDocumentLinkProvider(
-        { scheme: "file", language: "adams_to" },
-        link_provider(reporter),
-    );
+    for (const language of [
+        "adams_cmd",
+        "adams_adm",
+        "adams_acf",
+        "adams_msg",
+        "adams_log",
+        "adams_to",
+    ]) {
+        context.subscriptions.push(
+            vscode.languages.registerDocumentLinkProvider(
+                { scheme: "file", language },
+                link_provider(reporter),
+            ),
+        );
+    }
 
     // ---------------------------------------------------------------------------
     // Completion Provider
@@ -155,29 +146,33 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
         }
     }
 
-    vscode.languages.registerHoverProvider(
-        { scheme: "file", language: "adams_cmd" },
-        cmd_hover_provider(
-            view_functions,
-            view_commands,
-            command_docs,
-            reporter,
-            command_tree,
-            schema_commands,
+    context.subscriptions.push(
+        vscode.languages.registerHoverProvider(
+            { scheme: "file", language: "adams_cmd" },
+            cmd_hover_provider(
+                view_functions,
+                view_commands,
+                command_docs,
+                reporter,
+                command_tree,
+                schema_commands,
+            ),
         ),
     );
 
-    vscode.languages.registerCompletionItemProvider(
-        { scheme: "file", language: "adams_cmd" },
-        cmd_completion_provider(
-            view_functions,
-            view_commands,
-            arg_options,
-            command_docs,
-            reporter,
-            command_tree,
+    context.subscriptions.push(
+        vscode.languages.registerCompletionItemProvider(
+            { scheme: "file", language: "adams_cmd" },
+            cmd_completion_provider(
+                view_functions,
+                view_commands,
+                arg_options,
+                command_docs,
+                reporter,
+                command_tree,
+            ),
+            "=", // trigger value completions after arg=
         ),
-        "=", // trigger value completions after arg=
     );
 
     // ---------------------------------------------------------------------------
@@ -191,6 +186,7 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     // ---------------------------------------------------------------------------
     if (!skipCommandRegistration) {
         context.subscriptions.push(
+            vscode.commands.registerCommand("msc_adams.activate", () => {}),
             vscode.commands.registerCommand(
                 "msc_adams.macros.makeHeader",
                 make_macro_header(reporter),
@@ -338,9 +334,6 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
 function deactivate(context) {
     vscode.window.showInformationMessage("MSC Adams Extension Deactivated");
 }
-
-const command = "msc_adams.activate";
-vscode.commands.registerCommand(command, () => {});
 
 module.exports = {
     activate,

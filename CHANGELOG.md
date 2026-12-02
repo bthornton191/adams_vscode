@@ -92,6 +92,8 @@
 
 - **Fixed** `pytest` in `adams-cmd-lsp` now skips cleanly when `pygls`/`lsprotocol` are missing instead of erroring at collection (`tests/test_completion.py`, `tests/test_macro_param_navigation.py`).
 - **Changed** removed the unused `asyncio_mode` pytest option and `pytest-asyncio` dev dependency (no test is async); added `pytest-cov`. Documented the dev-environment setup (Python >= 3.11 venv) in `adams-cmd-lsp/README.md`.
+- **Fixed** activation leaked registrations on deactivate or reload: the six document link providers (cmd, adm, acf, msg, log, to), the hover provider and the completion provider are now disposed with the extension context.
+- **Fixed** the `msc_adams.activate` command was registered at module load and never disposed. It is now registered with the other commands in `activate()` and disposed with the context. The activation pop-up is unchanged.
 
 ## 2.5.1 (December 1st 2026)
 
