@@ -326,6 +326,12 @@ The debugger appears to attach but fails to stop at break points.
 > `var set var=.mdi.tmp_int int=(eval(run_python_code("import threading")))` to aviewAS.cmd.
 
 
+## Attaching the Debugger to Adams View on Linux may need ptrace permission and gdb
+*Debug Python Script in Adams* finds `aview.exe` on Linux, but debugpy attaches by PID using `gdb` and `ptrace`. The attach can fail if `gdb` is not installed or if `/proc/sys/kernel/yama/ptrace_scope` is `1` or higher (the default on Ubuntu and other distributions; RHEL 9 defaults to `0`).
+
+> **Tip:** Install `gdb`. If `ptrace_scope` is not `0`, run `sudo sysctl -w kernel.yama.ptrace_scope=0` (resets on reboot) or grant the capability to the debugger. Attaching to a process owned by another user also needs root.
+
+
 ## Equal Sign In A String On A Continuation Line
 An equal sign in a string on a continuation line (i.e. a line following `&`) breaks syntax 
 highlighting for the rest of the file.
