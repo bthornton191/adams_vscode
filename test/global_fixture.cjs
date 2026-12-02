@@ -272,7 +272,6 @@ function checkIfCommandServerRunning(done = (running) => {}) {
  * Get the current working directory of the command server
  * @param {(cwd: string|null, err?: Error) => void} done - Callback function that takes the current working directory as an argument
  */
-// eslint-disable-next-line no-unused-vars -- pre-existing unused helper
 function getCwdOfRunningCommandServer(done = (cwd, err) => {}) {
     evaluate_exp(
         "getcwd()",
