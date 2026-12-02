@@ -3,6 +3,7 @@ const vscode = require("vscode");
 const { create_reporter } = require("./telemetry.ts.js");
 const { send_error } = require("./telemetry_events.ts.js");
 const { send_extension_activated } = require("./activation_context.ts.js");
+const { create_session, shutdown } = require("./telemetry_session.ts.js");
 const fs = require("fs");
 const { open_in_view } = require("./open_in_view.ts");
 const { open_view_here } = require("./open_view_here.ts.js");
@@ -18,6 +19,11 @@ const { cmd_lsp_client } = require("./cmd_lsp_client.ts.js");
 const { open_adams_terminal, getAdamsTerminalOptions } = require("./open_adams_terminal.ts.js");
 const { run_solver, debug_solver } = require("./solver.ts.js");
 
+// Telemetry state for deactivate(): the final session_usage flush must run
+// before the reporter is disposed.
+let active_session = null;
+let active_reporter = null;
+
 //Create output channel
 const output_channel = vscode.window.createOutputChannel("MSC Adams");
 
@@ -31,11 +37,17 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     // Telemetry
     let reporter = null;
     if (enableTelemetry) {
+        // Not pushed to context.subscriptions: deactivate() flushes the last
+        // session_usage window and then disposes it (see shutdown()).
         reporter = create_reporter(output_channel);
-        if (reporter) {
-            context.subscriptions.push(reporter);
-        }
     }
+
+    // Per-session usage aggregator: hover / completion / link counters are
+    // flushed as one `session_usage` event (see docs/telemetry.md).
+    const session = create_session(reporter);
+    active_session = session;
+    active_reporter = reporter;
+    if (reporter) session.start();
 
     const view_functions = new Map();
     const func_dir = context.asAbsolutePath("resources/adams_design_functions");
@@ -63,27 +75,27 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     // ---------------------------------------------------------------------------
     vscode.languages.registerDocumentLinkProvider(
         { scheme: "file", language: "adams_cmd" },
-        link_provider(reporter),
+        link_provider(session),
     );
     vscode.languages.registerDocumentLinkProvider(
         { scheme: "file", language: "adams_adm" },
-        link_provider(reporter),
+        link_provider(session),
     );
     vscode.languages.registerDocumentLinkProvider(
         { scheme: "file", language: "adams_acf" },
-        link_provider(reporter),
+        link_provider(session),
     );
     vscode.languages.registerDocumentLinkProvider(
         { scheme: "file", language: "adams_msg" },
-        link_provider(reporter),
+        link_provider(session),
     );
     vscode.languages.registerDocumentLinkProvider(
         { scheme: "file", language: "adams_log" },
-        link_provider(reporter),
+        link_provider(session),
     );
     vscode.languages.registerDocumentLinkProvider(
         { scheme: "file", language: "adams_to" },
-        link_provider(reporter),
+        link_provider(session),
     );
 
     // ---------------------------------------------------------------------------
@@ -160,7 +172,7 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
             view_functions,
             view_commands,
             command_docs,
-            reporter,
+            session,
             command_tree,
             schema_commands,
         ),
@@ -173,7 +185,7 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
             view_commands,
             arg_options,
             command_docs,
-            reporter,
+            session,
             command_tree,
         ),
         "=", // trigger value completions after arg=
@@ -336,8 +348,19 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     }
 }
 
+/**
+ * Flush the last `session_usage` window, then dispose the reporter. The
+ * returned promise is what VS Code awaits, so the final events are delivered.
+ *
+ * @returns {Promise<void>}
+ */
 function deactivate(context) {
     vscode.window.showInformationMessage("MSC Adams Extension Deactivated");
+    const session = active_session;
+    const reporter = active_reporter;
+    active_session = null;
+    active_reporter = null;
+    return shutdown(session, reporter);
 }
 
 const command = "msc_adams.activate";

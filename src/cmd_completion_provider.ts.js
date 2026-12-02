@@ -1,5 +1,4 @@
 const vscode = require("vscode");
-const { send_event } = require("./telemetry_events.ts.js");
 
 /**
  * Match a single token against a node's children, honouring min_prefix and
@@ -61,7 +60,7 @@ function resolve_command_key(tokens, command_tree, commands) {
  * @param {Object} commands         command → string[]              (structured.json)
  * @param {Object} arg_options      command → {argName: string[]}   (argument_options.json)
  * @param {Map<string, string>} command_docs  command → markdown doc string
- * @param {object|null} reporter
+ * @param {object|null} session  per-session telemetry aggregator (telemetry_session.ts.js)
  * @param {Object|null} command_tree  command_schema.json "command_tree" (enables abbreviation resolution)
  * @returns {vscode.CompletionItemProvider}
  */
@@ -70,7 +69,7 @@ function cmd_completion_provider(
     commands,
     arg_options = {},
     command_docs = new Map(),
-    reporter = null,
+    session = null,
     command_tree = null,
 ) {
     return {
@@ -263,39 +262,24 @@ function cmd_completion_provider(
                 }
             }
 
-            // Report telemetry
-            if (reporter) {
-                const function_count = completions.filter(
-                    (c) => c.kind === vscode.CompletionItemKind.Function,
-                ).length;
-                const argument_count = completions.filter(
-                    (c) => c.kind === vscode.CompletionItemKind.Field,
-                ).length;
-                const command_count = completions.filter(
-                    (c) => c.kind === vscode.CompletionItemKind.Interface,
-                ).length;
-                const completion_type =
-                    function_count > 0
-                        ? "function"
-                        : argument_count > 0
-                          ? "argument"
-                          : command_count > 0
-                            ? "command"
-                            : "none";
-                send_event(
-                    reporter,
-                    "cmd_completion_provider",
-                    {
-                        trigger_kind: String(context.triggerKind),
-                        completion_type,
-                    },
-                    {
-                        match_count: completions.length,
-                        function_count,
-                        argument_count,
-                        command_count,
-                    },
-                );
+            // Report telemetry (aggregated per session, never one event per request)
+            if (session) {
+                const has_kind = (kind) => completions.some((c) => c.kind === kind);
+                const completion_type = has_kind(vscode.CompletionItemKind.Function)
+                    ? "function"
+                    : has_kind(vscode.CompletionItemKind.Field)
+                      ? "argument"
+                      : has_kind(vscode.CompletionItemKind.Interface)
+                        ? "command"
+                        : "none";
+                session.increment("completion_requests");
+                session.increment(`completion_${completion_type}`);
+                const trigger_kind = context ? context.triggerKind : undefined;
+                if (trigger_kind === vscode.CompletionTriggerKind.Invoke) {
+                    session.increment("completion_trigger_invoke");
+                } else if (trigger_kind === vscode.CompletionTriggerKind.TriggerCharacter) {
+                    session.increment("completion_trigger_char");
+                }
             }
 
             return completions;
