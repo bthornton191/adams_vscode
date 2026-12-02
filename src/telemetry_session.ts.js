@@ -16,6 +16,14 @@
  *   session.increment("links_total", n);        // measurement += n
  *   session.add_top("hover_miss_top", word);    // property hover_miss_top = {"word": count}
  *
+ * Aggregates that are not counters (e.g. the latest linter-diagnostic snapshot
+ * per file) register a collector:
+ *
+ *   session.add_collector(() => ({ properties: {...}, measurements: {...} }));
+ *
+ * A collector is called once per flush, must return `undefined` when it has
+ * nothing to report, and must reset its own state when it returns data.
+ *
  * Every method is null-safe and never throws: telemetry must never block a
  * feature. Counter names become measurement names verbatim; `add_top` names
  * become property names verbatim (JSON `{"key": count}`, highest counts first,
@@ -82,12 +90,39 @@ function create_session(reporter, options = {}) {
     let tops = new Map(); // name -> Map(key -> count)
     let window_start = now();
     let timer = null;
+    const collectors = [];
 
     function is_empty() {
         for (const v of counters.values()) {
             if (v !== 0) return false;
         }
         return tops.size === 0;
+    }
+
+    /**
+     * Register a flush-time collector (see header). Never throws.
+     * @param {function} fn () => ({properties?, measurements?}) | undefined
+     */
+    function add_collector(fn) {
+        try {
+            if (typeof fn === "function") collectors.push(fn);
+        } catch (err) {
+            // never block a feature
+        }
+    }
+
+    /** Drain every collector. A throwing collector is skipped. */
+    function drain_collectors() {
+        const out = [];
+        for (const fn of collectors) {
+            try {
+                const result = fn();
+                if (result && typeof result === "object") out.push(result);
+            } catch (err) {
+                // never block a flush
+            }
+        }
+        return out;
     }
 
     function increment(name, by = 1) {
@@ -130,7 +165,9 @@ function create_session(reporter, options = {}) {
      */
     function flush(reason = "manual") {
         try {
-            if (is_empty()) return false;
+            // Drain first: a collector resets its own state when it returns data.
+            const extras = drain_collectors();
+            if (is_empty() && extras.length === 0) return false;
             const measurements = {};
             for (const [name, value] of counters) {
                 if (value !== 0) measurements[name] = value;
@@ -141,6 +178,10 @@ function create_session(reporter, options = {}) {
             for (const [name, counts] of tops) {
                 const json = top_json(counts, top_limits[name] || DEFAULT_TOP_LIMIT, max_chars);
                 if (json !== undefined) properties[name] = json;
+            }
+            for (const extra of extras) {
+                Object.assign(measurements, extra.measurements);
+                Object.assign(properties, extra.properties);
             }
             counters = new Map();
             tops = new Map();
@@ -174,7 +215,7 @@ function create_session(reporter, options = {}) {
         timer = null;
     }
 
-    return { increment, add_top, flush, start, stop, is_empty };
+    return { increment, add_top, add_collector, flush, start, stop, is_empty };
 }
 
 /**

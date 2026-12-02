@@ -1,4 +1,5 @@
 const vscode = require("vscode");
+const { COMPLETION_ACCEPTED_COMMAND } = require("./completion_accepted.ts.js");
 
 /**
  * Match a single token against a node's children, honouring min_prefix and
@@ -53,6 +54,18 @@ function resolve_command_key(tokens, command_tree, commands) {
 
     const key = resolved.join(" ");
     return Object.prototype.hasOwnProperty.call(commands, key) ? key : null;
+}
+
+/**
+ * Internal command run by VS Code after the user accepts a completion item.
+ * It counts the acceptance, then runs the follow-up the item used to carry
+ * directly (see completion_accepted.ts.js). Only the item kind is passed,
+ * never the accepted text.
+ *
+ * @param {"function"|"argument"|"command"} kind
+ */
+function accepted_command(kind) {
+    return { command: COMPLETION_ACCEPTED_COMMAND, title: "", arguments: [kind] };
 }
 
 /**
@@ -164,7 +177,7 @@ function cmd_completion_provider(
                     if (name.startsWith(word)) {
                         let completion = new vscode.CompletionItem(name);
                         completion.kind = vscode.CompletionItemKind.Function;
-                        completion.command = { command: "editor.action.showHover" };
+                        completion.command = accepted_command("function");
                         completion.documentation = new vscode.MarkdownString(doc);
                         completions.push(completion);
                     }
@@ -201,6 +214,7 @@ function cmd_completion_provider(
                     }
                     let completion = new vscode.CompletionItem(label + "=");
                     completion.kind = vscode.CompletionItemKind.Field;
+                    completion.command = accepted_command("argument");
                     if (partial_arg) {
                         // Set filterText without leading space so VS Code matches the typed word
                         completion.filterText = arg + "=";
@@ -247,10 +261,7 @@ function cmd_completion_provider(
                         let next_word = command.split(" ")[idx - 1];
                         let completion = new vscode.CompletionItem(next_word + " ");
                         completion.kind = vscode.CompletionItemKind.Interface;
-                        completion.command = {
-                            command: "editor.action.triggerSuggest",
-                            title: "Re-trigger completions...",
-                        };
+                        completion.command = accepted_command("command");
                         const doc = command_docs.get(command);
                         if (doc) {
                             completion.documentation = new vscode.MarkdownString(doc);
