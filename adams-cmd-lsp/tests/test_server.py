@@ -5206,3 +5206,132 @@ def test_matches_scan_nested_roots_tries_every_root(tmp_path, monkeypatch):
     assert srv._matches_scan(str(f), ["**/*.mac"], ["sub/*"]) is True
     monkeypatch.setattr(srv, "_workspace_roots", [str(tmp_path)])
     assert srv._matches_scan(str(f), ["**/*.mac"], ["sub/*"]) is False
+
+
+# ---------------------------------------------------------------------------
+# linter.severity (msc-adams.linter.severity)
+# ---------------------------------------------------------------------------
+
+# One error (E001 unknown command) plus one warning (W103 dangling '&' at EOF).
+_MIXED_SEVERITY_TEXT = "not_a_real_command foo = bar\nmodel create model_name = m &\n"
+
+
+def _capture_publish(monkeypatch):
+    published = []
+    monkeypatch.setattr(
+        srv.server, "text_document_publish_diagnostics", lambda p: published.append(p)
+    )
+    return published
+
+
+def _lsp_severities(params):
+    return {d.severity for d in params.diagnostics}
+
+
+@pytest.fixture
+def _reset_min_severity():
+    saved = srv._min_severity
+    yield
+    srv._min_severity = saved
+
+
+def test_validate_document_default_severity_reports_all(monkeypatch, _reset_min_severity):
+    published = _capture_publish(monkeypatch)
+    srv._schema = Schema.load()
+    srv._min_severity = "info"
+    srv._validate_document("file:///sev.cmd", _MIXED_SEVERITY_TEXT)
+    sev = _lsp_severities(published[0])
+    assert types.DiagnosticSeverity.Error in sev
+    assert types.DiagnosticSeverity.Warning in sev
+
+
+def test_validate_document_honours_min_severity_error(monkeypatch, _reset_min_severity):
+    published = _capture_publish(monkeypatch)
+    srv._schema = Schema.load()
+    srv._min_severity = "error"
+    srv._validate_document("file:///sev.cmd", _MIXED_SEVERITY_TEXT)
+    sev = _lsp_severities(published[0])
+    assert sev == {types.DiagnosticSeverity.Error}
+
+
+def test_main_severity_arg_sets_min_severity(monkeypatch, _reset_min_severity):
+    """`--severity error` on the command line sets the module global and filters output."""
+    monkeypatch.setattr(srv.server, "start_io", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["adams-cmd-lsp", "--severity", "error"])
+    srv.main()
+    assert srv._min_severity == "error"
+
+    published = _capture_publish(monkeypatch)
+    srv._validate_document("file:///sev.cmd", _MIXED_SEVERITY_TEXT)
+    sev = _lsp_severities(published[0])
+    assert sev == {types.DiagnosticSeverity.Error}
+
+
+def test_main_severity_default_is_info(monkeypatch, _reset_min_severity):
+    monkeypatch.setattr(srv.server, "start_io", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["adams-cmd-lsp"])
+    srv._min_severity = "error"
+    srv.main()
+    assert srv._min_severity == "info"
+
+
+def test_main_rejects_invalid_severity(monkeypatch, _reset_min_severity):
+    monkeypatch.setattr(srv.server, "start_io", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["adams-cmd-lsp", "--severity", "bogus"])
+    with pytest.raises(SystemExit):
+        srv.main()
+
+
+def _open_doc_server(monkeypatch, uri, text):
+    """Mock server whose workspace holds one open doc and which records publishes."""
+    import types as python_types
+    published = []
+    mock_server = python_types.SimpleNamespace(
+        workspace=python_types.SimpleNamespace(
+            text_documents={uri: python_types.SimpleNamespace(source=text)},
+            folders={},
+        ),
+        text_document_publish_diagnostics=lambda p: published.append(p),
+    )
+    monkeypatch.setattr(srv, "server", mock_server)
+    return published
+
+
+def test_did_change_configuration_severity_applies_live(monkeypatch, _reset_min_severity):
+    """Changing linter.severity re-lints open docs and drops warnings, no restart."""
+    uri = "file:///sev.cmd"
+    published = _open_doc_server(monkeypatch, uri, _MIXED_SEVERITY_TEXT)
+    srv._schema = Schema.load()
+    srv._min_severity = "info"
+    srv._scan_workspace_macros = False
+    srv._workspace_roots = []
+
+    srv._validate_document(uri, _MIXED_SEVERITY_TEXT)
+    assert types.DiagnosticSeverity.Warning in _lsp_severities(published[-1])
+
+    srv.did_change_configuration(types.DidChangeConfigurationParams(
+        settings={"msc-adams": {"linter": {"severity": "error"}}}
+    ))
+    assert srv._min_severity == "error"
+    assert _lsp_severities(published[-1]) == {types.DiagnosticSeverity.Error}
+
+    # And back to info: warnings return.
+    srv.did_change_configuration(types.DidChangeConfigurationParams(
+        settings={"msc-adams": {"linter": {"severity": "info"}}}
+    ))
+    assert types.DiagnosticSeverity.Warning in _lsp_severities(published[-1])
+
+
+@pytest.mark.parametrize("bad", ["bogus", "", "ERROR", None, 3, ["error"], {"a": 1}])
+def test_did_change_configuration_invalid_severity_ignored(monkeypatch, _reset_min_severity, bad):
+    uri = "file:///sev.cmd"
+    _open_doc_server(monkeypatch, uri, _MIXED_SEVERITY_TEXT)
+    srv._schema = Schema.load()
+    srv._min_severity = "warning"
+    srv._scan_workspace_macros = False
+    srv._workspace_roots = []
+
+    srv.did_change_configuration(types.DidChangeConfigurationParams(
+        settings={"msc-adams": {"linter": {"severity": bad}}}
+    ))
+    assert srv._min_severity == "warning"

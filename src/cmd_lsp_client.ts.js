@@ -134,6 +134,13 @@ function cmd_lsp_client(output_channel, reporter) {
             server_args.push("--ude-ignore-paths", ...ude_ignore_paths);
         }
 
+        // Applied live by the server via didChangeConfiguration, so this is
+        // deliberately NOT in MACRO_RESTART_KEYS; the arg only seeds startup.
+        const severity = config.get("linter.severity");
+        if (["error", "warning", "info"].includes(severity)) {
+            server_args.push("--severity", severity);
+        }
+
         const server_options = {
             command: python_path,
             args: server_args,
