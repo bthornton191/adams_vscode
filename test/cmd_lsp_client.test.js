@@ -7,6 +7,7 @@
 
 const assert = require("assert");
 const path = require("path");
+const vscode = require("vscode");
 const { cmd_lsp_client } = require("../src/cmd_lsp_client.ts.js");
 
 // ---------------------------------------------------------------------------
@@ -40,10 +41,13 @@ function makeFakeLcModule(stop_promise_fn) {
     let constructions = 0;
     let stop_calls = 0;
     const instances = [];
+    // Records (id, name, serverOptions, clientOptions) for every construction.
+    const calls = [];
 
-    function FakeLanguageClient() {
+    function FakeLanguageClient(id, name, serverOptions, clientOptions) {
         constructions++;
         instances.push(this);
+        calls.push({ id, name, serverOptions, clientOptions });
     }
     FakeLanguageClient.prototype.start = function() { return Promise.resolve(); };
     FakeLanguageClient.prototype.stop  = function() {
@@ -63,6 +67,7 @@ function makeFakeLcModule(stop_promise_fn) {
         get constructions() { return constructions; },
         get stop_calls()    { return stop_calls; },
         instances,
+        calls,
     };
 }
 
@@ -210,3 +215,141 @@ suite("cmd_lsp_client restart generation counter", () => {
     });
 });
 
+// ---------------------------------------------------------------------------
+// linter.severity — passed as a CLI arg, applied live (no restart)
+// ---------------------------------------------------------------------------
+
+suite("cmd_lsp_client linter.severity", () => {
+    let saved_lc_cache;
+    let saved_get_configuration;
+    let saved_on_did_change;
+    let config_listener;
+    let severity_value;
+
+    function setup_stubs() {
+        config_listener = null;
+        // linter.enabled must be truthy or _start_client returns early.
+        vscode.workspace.getConfiguration = (section) => ({
+            get(key) {
+                if (section === "msc-adams" && key === "linter.enabled") {
+                    return true;
+                }
+                if (section === "msc-adams" && key === "linter.severity") {
+                    return severity_value;
+                }
+                return undefined;
+            },
+        });
+        vscode.workspace.onDidChangeConfiguration = (listener) => {
+            config_listener = listener;
+            return { dispose() {} };
+        };
+    }
+
+    function config_event(changed_key) {
+        return {
+            affectsConfiguration: (k) => k === changed_key || changed_key.startsWith(k + "."),
+        };
+    }
+
+    setup(function () {
+        saved_lc_cache = require.cache[LC_CACHE_KEY];
+        saved_get_configuration = vscode.workspace.getConfiguration;
+        saved_on_did_change = vscode.workspace.onDidChangeConfiguration;
+        severity_value = undefined;
+        setup_stubs();
+    });
+
+    teardown(function () {
+        require.cache[LC_CACHE_KEY] = saved_lc_cache;
+        vscode.workspace.getConfiguration = saved_get_configuration;
+        vscode.workspace.onDidChangeConfiguration = saved_on_did_change;
+    });
+
+    ["error", "warning", "info"].forEach(function (value) {
+        test(`passes --severity ${value} to the server`, function () {
+            const fake = makeFakeLcModule();
+            require.cache[LC_CACHE_KEY] = fake.module;
+            severity_value = value;
+
+            const lsp = cmd_lsp_client(makeMockOutputChannel(), null);
+            lsp.start(makeMockContext());
+
+            assert.strictEqual(fake.calls.length, 1);
+            const args = fake.calls[0].serverOptions.args;
+            const i = args.indexOf("--severity");
+            assert.ok(i >= 0, `--severity missing from ${JSON.stringify(args)}`);
+            assert.strictEqual(args[i + 1], value);
+            assert.strictEqual(args.indexOf("--severity", i + 1), -1, "--severity passed once");
+
+            lsp.stop();
+        });
+    });
+
+    test("omits --severity when the setting is unset or invalid", function () {
+        for (const bad of [undefined, null, "", "bogus", 3]) {
+            const fake = makeFakeLcModule();
+            require.cache[LC_CACHE_KEY] = fake.module;
+            severity_value = bad;
+
+            const lsp = cmd_lsp_client(makeMockOutputChannel(), null);
+            lsp.start(makeMockContext());
+
+            assert.ok(
+                !fake.calls[0].serverOptions.args.includes("--severity"),
+                `unexpected --severity for ${JSON.stringify(bad)}`,
+            );
+            lsp.stop();
+        }
+    });
+
+    test("changing linter.severity does NOT construct a second client", function (done) {
+        const fake = makeFakeLcModule();
+        require.cache[LC_CACHE_KEY] = fake.module;
+        severity_value = "info";
+
+        const lsp = cmd_lsp_client(makeMockOutputChannel(), null);
+        lsp.start(makeMockContext());
+        assert.strictEqual(fake.constructions, 1);
+        assert.strictEqual(typeof config_listener, "function");
+
+        severity_value = "error";
+        config_listener(config_event("msc-adams.linter.severity"));
+
+        // Let any (unexpected) stop().then(start) microtasks run.
+        setImmediate(function () {
+            setImmediate(function () {
+                assert.strictEqual(
+                    fake.constructions,
+                    1,
+                    "severity change must be applied live, not via a restart",
+                );
+                assert.strictEqual(fake.stop_calls, 0, "client must not be stopped");
+                lsp.stop();
+                done();
+            });
+        });
+    });
+
+    test("control: a restart-key change DOES construct a second client with the new severity", function (done) {
+        const fake = makeFakeLcModule();
+        require.cache[LC_CACHE_KEY] = fake.module;
+        severity_value = "info";
+
+        const lsp = cmd_lsp_client(makeMockOutputChannel(), null);
+        lsp.start(makeMockContext());
+
+        severity_value = "error";
+        config_listener(config_event("msc-adams.linter.macroPaths"));
+
+        setImmediate(function () {
+            setImmediate(function () {
+                assert.strictEqual(fake.constructions, 2);
+                const args = fake.calls[1].serverOptions.args;
+                assert.strictEqual(args[args.indexOf("--severity") + 1], "error");
+                lsp.stop();
+                done();
+            });
+        });
+    });
+});

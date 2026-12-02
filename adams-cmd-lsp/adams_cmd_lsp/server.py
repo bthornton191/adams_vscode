@@ -21,7 +21,7 @@ from urllib.parse import urlparse, unquote, quote
 from pygls.lsp.server import LanguageServer
 from lsprotocol import types
 
-from .linter import lint_text
+from .linter import lint_text, _SEVERITY_ORDER
 from .parser import parse as _parse_cmd, _find_comment_start
 from .schema import Schema
 from .diagnostics import Severity
@@ -91,6 +91,7 @@ _ude_registry = None
 _ude_patterns = DEFAULT_UDE_PATTERNS
 _ude_ignore_patterns: list = []
 _macro_show_hint: bool = True
+_min_severity: str = "info"       # minimum diagnostic severity published (msc-adams.linter.severity)
 _workspace_roots: list = []
 _index_cmd_extensions = {".cmd", ".mac"}
 
@@ -676,6 +677,7 @@ def _validate_document(uri, text):
             macro_registry=_macro_registry if _scan_workspace_macros else None,
             show_macro_hint=_macro_show_hint,
             ude_registry=_ude_registry if _scan_workspace_macros else None,
+            min_severity=_min_severity,
         )
     except Exception as exc:  # noqa: BLE001
         # Never let a lint crash kill the server
@@ -1084,7 +1086,7 @@ def _refresh_object_index_for_file(uri: str, text: str) -> None:
 
 def main():
     """Entry point for the adams-cmd-lsp LSP server."""
-    global _schema, _macro_registry, _macro_patterns, _macro_ignore_patterns, _scan_workspace_macros, _macro_show_hint, _workspace_roots, _macro_index, _object_index, _doc_cache, _ude_registry, _ude_patterns, _ude_ignore_patterns, _background_scans  # noqa: PLW0603
+    global _schema, _macro_registry, _macro_patterns, _macro_ignore_patterns, _scan_workspace_macros, _macro_show_hint, _workspace_roots, _macro_index, _object_index, _doc_cache, _ude_registry, _ude_patterns, _ude_ignore_patterns, _background_scans, _min_severity  # noqa: PLW0603
 
     parser = argparse.ArgumentParser(
         prog="adams-cmd-lsp",
@@ -1135,6 +1137,12 @@ def main():
             "when no macro registry is active (default: on)"
         ),
     )
+    parser.add_argument(
+        "--severity",
+        choices=sorted(_SEVERITY_ORDER, key=_SEVERITY_ORDER.get),
+        default="info",
+        help="Minimum diagnostic severity to publish (default: info = everything)",
+    )
     # vscode-languageclient passes --stdio automatically; accept and ignore it.
     parser.add_argument(
         "--ude-paths",
@@ -1162,6 +1170,7 @@ def main():
     _macro_ignore_patterns = args.macro_ignore_paths or []
     _scan_workspace_macros = args.scan_workspace_macros
     _macro_show_hint = args.show_macro_hint
+    _min_severity = args.severity
     _ude_patterns = args.ude_paths if args.ude_paths else DEFAULT_UDE_PATTERNS
     _ude_ignore_patterns = args.ude_ignore_paths or []
     _background_scans = True  # never block requests on the startup workspace scan
@@ -2430,7 +2439,7 @@ def did_change_configuration(params: types.DidChangeConfigurationParams):
         {"msc-adams": {"linter": {"scanWorkspaceMacros": true, ...}}}
     All keys are optional — guard against missing keys throughout.
     """
-    global _scan_workspace_macros, _macro_patterns, _macro_ignore_patterns, _macro_show_hint  # noqa: PLW0603
+    global _scan_workspace_macros, _macro_patterns, _macro_ignore_patterns, _macro_show_hint, _min_severity  # noqa: PLW0603
 
     raw = params.settings or {}
     linter_cfg = {}
@@ -2456,6 +2465,9 @@ def did_change_configuration(params: types.DidChangeConfigurationParams):
             _macro_ignore_patterns = ignore
     if "showMacroHint" in linter_cfg:
         _macro_show_hint = bool(linter_cfg["showMacroHint"])
+    severity = linter_cfg.get("severity")
+    if isinstance(severity, str) and severity in _SEVERITY_ORDER:
+        _min_severity = severity  # invalid values are ignored
 
     # Re-scan workspace macros if scanning was enabled or patterns changed
     scan_changed = _scan_workspace_macros and (
