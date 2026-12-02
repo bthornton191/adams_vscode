@@ -214,7 +214,9 @@ A bundled resource could not be read at activation.
 
 ## Language features (per-session aggregate)
 
-Hover, completion and document-link passes used to send one event per call
+Hover, completion, document-link passes, completion acceptance and linter
+diagnostics are reported as a per-session aggregate. Hover, completion and
+link passes used to send one event per call
 (`cmd_hover_provider`, `cmd_hover_miss`, `cmd_completion_provider`,
 `link_provider_links_found`; 86% of all events). They now send **nothing per
 call**. The providers bump in-memory counters (`src/telemetry_session.ts.js`)
@@ -245,6 +247,9 @@ Measurements (a counter that is zero is omitted):
 | `completion_requests` | Completion requests. Equals the sum of the four type counters below. |
 | `completion_function` / `completion_argument` / `completion_command` / `completion_none` | Requests by the kind of items returned, first match in that order (a list holding functions and commands counts as `function`). |
 | `completion_trigger_invoke` / `completion_trigger_char` | Requests by VS Code `CompletionTriggerKind`: `Invoke` (Ctrl+Space and quick suggestions while typing a word) and `TriggerCharacter` (typed `=`). Re-requests for incomplete lists are in neither. |
+| `completion_accepted_function` / `completion_accepted_argument` / `completion_accepted_command` | Completion items the user accepted, by item kind (see below). Argument-value items (`arg=<value>`) carry no acceptance command and are not counted. |
+| `diag_files` | Distinct `adams_cmd` files whose linter diagnostics changed in the window (see below). |
+| `diag_errors` / `diag_warnings` / `diag_info` | Linter diagnostics by severity, summed over each file's **latest** snapshot (hints count as info). |
 | `link_passes` | Document-link scans. |
 | `link_passes_with_links` | Scans that found at least one existing file. |
 | `links_total` | Links found. |
@@ -258,16 +263,58 @@ word), in properties:
 | --- | --- | --- |
 | `hover_miss_top` | Words hovered with no documentation. Sent as typed, lower-cased, **no vocabulary filter** (decision 2026-12-02): it is how doc gaps (argument names, keyword values, Adams Car terms) are found, and it can contain model identifiers. | 50 |
 | `hover_hit_top` | Command keys (`marker create`) and function names hovered. | 20 |
+| `diag_by_code` | Linter rule code to number of diagnostics in the latest per-file snapshots, e.g. `{"W103": 12, "E001": 3}`. | 40 |
 
 Each list is kept under 8,000 characters (App Insights truncates property values
 at 8,192): entries are dropped from the tail until it fits. Words longer than 64
 characters are cut at 64.
 
+### Completion acceptance
+Every CMD completion item of kind function, argument or command carries the
+internal command `msc_adams._completionAccepted` with the single argument
+`"function"` | `"argument"` | `"command"`. VS Code runs it after the user
+accepts the item; the handler adds one to `completion_accepted_<kind>` and then
+runs the follow-up the item used to carry directly (`editor.action.showHover`
+for functions, `editor.action.triggerSuggest` for command words).
+
+* The command is registered at runtime and **not contributed** in `package.json`,
+  so it is not in the command palette.
+* Only the kind is counted. The accepted text, label and position are never
+  seen by the handler and never sent.
+* Compare `completion_accepted_<kind>` with `completion_<kind>` (requests) for an
+  acceptance rate. Requests are counted per keystroke-driven re-request, so the
+  ratio is a trend indicator, not a percentage of lists shown.
+* Items that VS Code accepts through another path (for example Tab on a
+  snippet from another provider) are not ours and not counted.
+
+### Linter diagnostics
+`src/diagnostic_telemetry.ts.js` listens to `vscode.languages.onDidChangeDiagnostics`.
+For open documents with language id `adams_cmd` it reads the diagnostics whose
+`source` is `adams-cmd-lint` (what the language server sets; diagnostics from
+other extensions are ignored) and keeps only the **latest snapshot per file**, so a
+file re-linted on every keystroke counts once.
+
+* At flush time the snapshots are summed into `diag_files`, `diag_errors`,
+  `diag_warnings`, `diag_info` and the `diag_by_code` top-40 list, then cleared.
+  Each `session_usage` event therefore covers files whose diagnostics changed in
+  that window; a file that stays unchanged is not repeated.
+* When a file is closed the client clears its diagnostics; an empty update for a
+  file that is no longer open is ignored so it does not erase the snapshot.
+* Memory is capped at 500 files (oldest dropped). File URIs are only used as map
+  keys and are never sent. Rule codes are accepted only if they look like a rule
+  id (up to 16 characters of letters, digits, `_ . -`), otherwise `unknown`.
+* The listener is disposed through `context.subscriptions`.
+* An event is sent if only diagnostics changed, so a session that only opens a
+  linted file now sends a `session_usage`.
+
 **Adding a counter (later cards).** `src/telemetry_session.ts.js` exposes
 `session.increment(name, by = 1)` (measurement `name`) and
 `session.add_top(name, key, by = 1)` (property `name`, JSON top list; entry
 limit from `top_limits`, default 20). Names are sent verbatim, so document each
-here when added. Both are null-safe and never throw.
+here when added. Both are null-safe and never throw. Aggregates that are not counters register a
+flush-time collector with `session.add_collector(fn)`; `fn()` returns
+`{properties, measurements}` (or `undefined`) and resets its own state. The
+diagnostic snapshot uses this.
 
 ## CMD linter (language server)
 
