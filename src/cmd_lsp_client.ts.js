@@ -1,4 +1,22 @@
 /**
+ * Settings that force a language-server restart because they are fixed when the
+ * client is created: the file-system watchers (`synchronize.fileEvents`) are
+ * built from macroPaths, and the interpreter / enabled flag decide whether and
+ * how the server process is spawned.
+ *
+ * Deliberately NOT here (applied live by the server's did_change_configuration,
+ * which also replaces its registries/index so narrowed patterns drop
+ * definitions): macroIgnorePaths, scanWorkspaceMacros, udePaths, udeIgnorePaths,
+ * showMacroHint, severity. The server skips its own rescan for macroPaths
+ * changes because the restart it triggers re-scans from scratch.
+ */
+const MACRO_RESTART_KEYS = [
+    "msc-adams.linter.macroPaths",
+    "msc-adams.linter.enabled",
+    "msc-adams.linter.pythonPath",
+];
+
+/**
  * Creates and manages the Adams CMD LSP client.
  *
  * Follows the existing codebase conventions:
@@ -208,15 +226,8 @@ function cmd_lsp_client(output_channel, reporter) {
     function start(context) {
         _start_client(context);
 
-        // Watch for changes to macro-related settings that require a client
-        // restart (new CLI args and new file watcher patterns).
-        const MACRO_RESTART_KEYS = [
-            "msc-adams.linter.macroPaths",
-            "msc-adams.linter.macroIgnorePaths",
-            "msc-adams.linter.scanWorkspaceMacros",
-            "msc-adams.linter.enabled",
-            "msc-adams.linter.pythonPath",
-        ];
+        // Settings in MACRO_RESTART_KEYS need a client restart; everything else
+        // under msc-adams.linter.* reaches the server live via didChangeConfiguration.
         config_listener = vscode.workspace.onDidChangeConfiguration(function (event) {
             if (MACRO_RESTART_KEYS.some((k) => event.affectsConfiguration(k))) {
                 output_channel.appendLine(
@@ -247,3 +258,4 @@ function cmd_lsp_client(output_channel, reporter) {
 }
 
 exports.cmd_lsp_client = cmd_lsp_client;
+exports.MACRO_RESTART_KEYS = MACRO_RESTART_KEYS;
