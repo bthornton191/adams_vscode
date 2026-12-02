@@ -2,7 +2,7 @@
     "name": "msc-adams",
     "displayName": "MSC Adams",
     "publisher": "savvyanalyst",
-    "description": "Support for the MSC Adams lanugages",
+    "description": "Support for the MSC Adams languages",
     "version": "2.5.1",
     "repository": {
         "type": "git",
@@ -14,7 +14,7 @@
     },
     "qna": "marketplace",
     "engines": {
-        "vscode": "^1.65.0"
+        "vscode": "^1.82.0"
     },
     "categories": [
         "Programming Languages"
@@ -27,12 +27,6 @@
         "onLanguage:adams_msg",
         "onLanguage:adams_to",
         "onLanguage:python",
-        "onCommand:msc_adams.activate",
-        "onCommand:msc_adams.openInView",
-        "onCommand:msc_adams.openViewHere",
-        "onCommand:msc_adams.openAdamsTerminal",
-        "onCommand:msc_adams.runSolver",
-        "onCommand:msc_adams.debugSolver",
         "onTerminalProfile:msc_adams.adamsTerminal"
     ],
     "icon": "./images/adams.png",
@@ -233,7 +227,7 @@
             {
                 "id": "adams_to",
                 "aliases": [
-                    "Adams Tiem Orbit",
+                    "Adams Time Orbit",
                     "adams_to"
                 ],
                 "extensions": [

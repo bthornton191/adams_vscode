@@ -65,3 +65,4 @@ node_modules/@microsoft/**/dist-es5/**
 node_modules/@microsoft/**/types/**
 node_modules/@nevware21/**/bundle/**
 
+**/*.map
