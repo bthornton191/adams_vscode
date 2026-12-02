@@ -1,12 +1,12 @@
 const vscode = require("vscode");
 const path = require("path");
 const fs = require("fs");
-const { send_event } = require("./telemetry_events.ts.js");
 
 /**
+ * @param {object|null} session  per-session telemetry aggregator (telemetry_session.ts.js)
  * @returns {vscode.DocumentLinkProvider}
  */
-function link_provider(reporter = null) {
+function link_provider(session = null) {
     return {
         /**
          * Provide links for all windows and linux file paths. Paths with spaces will need to be
@@ -54,12 +54,18 @@ function link_provider(reporter = null) {
                 }
             }
 
-            send_event(
-                reporter,
-                "link_provider_links_found",
-                { document_language: document.languageId },
-                { link_count: links.length },
-            );
+            // Aggregate only: counter bumps per pass, never one event per pass.
+            if (session) {
+                const language = String(document.languageId || "unknown")
+                    .toLowerCase()
+                    .replace(/[^a-z0-9_]/g, "_");
+                session.increment("link_passes");
+                session.increment(`link_passes_${language}`);
+                if (links.length > 0) {
+                    session.increment("link_passes_with_links");
+                    session.increment("links_total", links.length);
+                }
+            }
 
             return links;
         },

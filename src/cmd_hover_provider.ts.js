@@ -1,5 +1,4 @@
 const vscode = require("vscode");
-const { send_event } = require("./telemetry_events.ts.js");
 const { strip_argument_pairs } = require("./cmd_completion_provider.ts.js");
 
 /**
@@ -87,7 +86,7 @@ function resolve_command_key(tokens, command_tree, commands) {
  * @param {Map<string, string>} view_functions  function name → markdown doc
  * @param {Object} view_commands                structured.json (command key → arg[])
  * @param {Map<string, string>} command_docs    command key → markdown doc
- * @param {object|null} reporter
+ * @param {object|null} session                 per-session telemetry aggregator (telemetry_session.ts.js)
  * @param {Object|null} command_tree            command_schema.json "command_tree" (enables abbreviation)
  * @param {Object|null} schema_commands         command_schema.json "commands" (needed for leaf check)
  */
@@ -95,7 +94,7 @@ function cmd_hover_provider(
     view_functions,
     view_commands = {},
     command_docs = new Map(),
-    reporter = null,
+    session = null,
     command_tree = null,
     schema_commands = null,
 ) {
@@ -114,7 +113,7 @@ function cmd_hover_provider(
             const word = document.getText(range).toLowerCase();
 
             // Adams identifiers and command keywords never start with a digit,
-            // so skip early to avoid spurious cmd_hover_miss telemetry events.
+            // so skip early to avoid counting spurious hover misses.
             if (/^\d/.test(word)) return undefined;
 
             // --- Command hover ---
@@ -165,11 +164,11 @@ function cmd_hover_provider(
             if (matched_key !== null) {
                 const doc_text = command_docs.get(matched_key);
                 if (doc_text) {
-                    send_event(reporter, "cmd_hover_provider", {
-                        word: matched_key,
-                        type: "command",
-                        was_abbreviation: String(matched_was_abbreviation),
-                    });
+                    if (session) {
+                        session.increment("hover_hit_command");
+                        if (matched_was_abbreviation) session.increment("hover_hit_abbreviation");
+                        session.add_top("hover_hit_top", matched_key);
+                    }
                     return new vscode.Hover(new vscode.MarkdownString(doc_text), range);
                 }
                 // Command recognised but no doc file yet — don't fall through to function hover.
@@ -179,15 +178,17 @@ function cmd_hover_provider(
             // --- Function hover (fallback) ---
             if (view_functions.has(word)) {
                 const text = view_functions.get(word);
-                send_event(reporter, "cmd_hover_provider", {
-                    word: word,
-                    type: "function",
-                    was_abbreviation: "false",
-                });
+                if (session) {
+                    session.increment("hover_hit_function");
+                    session.add_top("hover_hit_top", word);
+                }
                 return new vscode.Hover(new vscode.MarkdownString(text), range);
             }
 
-            send_event(reporter, "cmd_hover_miss", { word });
+            if (session) {
+                session.increment("hover_miss");
+                session.add_top("hover_miss_top", word);
+            }
             return undefined;
         },
     };

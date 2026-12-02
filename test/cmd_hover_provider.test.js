@@ -1,6 +1,7 @@
 const assert = require("assert");
 const vscode = require("vscode");
 const { cmd_hover_provider } = require("../src/cmd_hover_provider.ts.js");
+const { create_session } = require("../src/telemetry_session.ts.js");
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -12,6 +13,18 @@ function makeMockReporter() {
         sendTelemetryEvent: (...args) => calls.telemetry.push(args),
         calls,
     };
+}
+
+/** A real session over a mock reporter; flush() returns the one session_usage event (or null). */
+function makeSession() {
+    const reporter = makeMockReporter();
+    const session = create_session(reporter);
+    const flush = () => {
+        reporter.calls.telemetry.length = 0;
+        session.flush("manual");
+        return reporter.calls.telemetry.length ? reporter.calls.telemetry[0] : null;
+    };
+    return { reporter, session, flush };
 }
 
 /**
@@ -151,29 +164,35 @@ suite("cmd_hover_provider — function hover", () => {
         });
     });
 
-    test("sends telemetry with type=function when word is a design function", () => {
+    test("counts hover_hit_function and tops the word; sends no per-call event", () => {
         const view_functions = new Map([["abs", "**abs**(x)"]]);
-        const reporter = makeMockReporter();
-        const provider = cmd_hover_provider(view_functions, {}, new Map(), reporter);
+        const { reporter, session, flush } = makeSession();
+        const provider = cmd_hover_provider(view_functions, {}, new Map(), session);
 
         provider.provideHover(makeDocument("abs", "abs"), pos0, null);
 
-        assert.strictEqual(reporter.calls.telemetry.length, 1);
-        assert.strictEqual(reporter.calls.telemetry[0][0], "cmd_hover_provider");
-        assert.strictEqual(reporter.calls.telemetry[0][1].word, "abs");
-        assert.strictEqual(reporter.calls.telemetry[0][1].type, "function");
+        assert.strictEqual(reporter.calls.telemetry.length, 0, "no per-call event");
+        const [name, props, meas] = flush();
+        assert.strictEqual(name, "session_usage");
+        assert.strictEqual(meas.hover_hit_function, 1);
+        assert.strictEqual(meas.hover_miss, undefined);
+        assert.deepStrictEqual(JSON.parse(props.hover_hit_top), { abs: 1 });
     });
 
-    test("sends cmd_hover_miss telemetry when word does not match", () => {
+    test("counts hover_miss and tops the missed word; sends no per-call event", () => {
         const view_functions = new Map([["abs", "**abs**(x)"]]);
-        const reporter = makeMockReporter();
-        const provider = cmd_hover_provider(view_functions, {}, new Map(), reporter);
+        const { reporter, session, flush } = makeSession();
+        const provider = cmd_hover_provider(view_functions, {}, new Map(), session);
 
         provider.provideHover(makeDocument("noop", "noop"), pos0, null);
+        provider.provideHover(makeDocument("noop", "noop"), pos0, null);
+        provider.provideHover(makeDocument("zzz", "zzz"), pos0, null);
 
-        assert.strictEqual(reporter.calls.telemetry.length, 1);
-        assert.strictEqual(reporter.calls.telemetry[0][0], "cmd_hover_miss");
-        assert.strictEqual(reporter.calls.telemetry[0][1].word, "noop");
+        assert.strictEqual(reporter.calls.telemetry.length, 0, "no per-call event");
+        const [name, props, meas] = flush();
+        assert.strictEqual(name, "session_usage");
+        assert.strictEqual(meas.hover_miss, 3);
+        assert.deepStrictEqual(JSON.parse(props.hover_miss_top), { noop: 2, zzz: 1 });
     });
 
     test("returns Hover for 'eval' (Adams design function)", () => {
@@ -211,17 +230,16 @@ suite("cmd_hover_provider — function hover", () => {
         assert.ok(result.contents[0].value.includes("_self"));
     });
 
-    test("sends telemetry type=function for 'eval'", () => {
+    test("counts a function hit for 'eval'", () => {
         const view_functions = new Map([["eval", "# EVAL\nEvaluates a string expression."]]);
-        const reporter = makeMockReporter();
-        const provider = cmd_hover_provider(view_functions, {}, new Map(), reporter);
+        const { session, flush } = makeSession();
+        const provider = cmd_hover_provider(view_functions, {}, new Map(), session);
 
         provider.provideHover(makeDocument("eval(x)", "eval"), pos0, null);
 
-        assert.strictEqual(reporter.calls.telemetry.length, 1);
-        assert.strictEqual(reporter.calls.telemetry[0][0], "cmd_hover_provider");
-        assert.strictEqual(reporter.calls.telemetry[0][1].word, "eval");
-        assert.strictEqual(reporter.calls.telemetry[0][1].type, "function");
+        const [, props, meas] = flush();
+        assert.strictEqual(meas.hover_hit_function, 1);
+        assert.deepStrictEqual(JSON.parse(props.hover_hit_top), { eval: 1 });
     });
 });
 
@@ -333,17 +351,37 @@ suite("cmd_hover_provider — command hover", () => {
         assert.ok(result.contents[0].value.includes("marker create"));
     });
 
-    test("sends telemetry with type=command and matched key", () => {
-        const reporter = makeMockReporter();
-        const provider = cmd_hover_provider(new Map(), VIEW_COMMANDS, COMMAND_DOCS, reporter);
+    test("counts hover_hit_command and tops the matched key (no abbreviation)", () => {
+        const { reporter, session, flush } = makeSession();
+        const provider = cmd_hover_provider(new Map(), VIEW_COMMANDS, COMMAND_DOCS, session);
 
         const doc = makeDocument("marker create", "create");
         provider.provideHover(doc, pos0, null);
 
-        assert.strictEqual(reporter.calls.telemetry.length, 1);
-        assert.strictEqual(reporter.calls.telemetry[0][0], "cmd_hover_provider");
-        assert.strictEqual(reporter.calls.telemetry[0][1].word, "marker create");
-        assert.strictEqual(reporter.calls.telemetry[0][1].type, "command");
+        assert.strictEqual(reporter.calls.telemetry.length, 0, "no per-call event");
+        const [, props, meas] = flush();
+        assert.strictEqual(meas.hover_hit_command, 1);
+        assert.strictEqual(meas.hover_hit_abbreviation, undefined);
+        assert.deepStrictEqual(JSON.parse(props.hover_hit_top), { "marker create": 1 });
+    });
+
+    test("counts hover_hit_abbreviation when the command was typed abbreviated", () => {
+        const { session, flush } = makeSession();
+        const provider = cmd_hover_provider(
+            new Map(),
+            VIEW_COMMANDS,
+            COMMAND_DOCS,
+            session,
+            COMMAND_TREE,
+            SCHEMA_COMMANDS,
+        );
+
+        provider.provideHover(makeDocument("mar create marker_name=foo", "create"), pos0, null);
+
+        const [, props, meas] = flush();
+        assert.strictEqual(meas.hover_hit_command, 1);
+        assert.strictEqual(meas.hover_hit_abbreviation, 1);
+        assert.deepStrictEqual(JSON.parse(props.hover_hit_top), { "marker create": 1 });
     });
 });
 
@@ -505,24 +543,39 @@ suite("cmd_hover_provider — numeric literal guard", () => {
         assert.strictEqual(result, undefined);
     });
 
-    test("does not emit any telemetry for a numeric word", () => {
-        const reporter = makeMockReporter();
-        const provider = cmd_hover_provider(view_functions, {}, new Map(), reporter);
+    test("does not count anything for a numeric word", () => {
+        const { session, flush } = makeSession();
+        const provider = cmd_hover_provider(view_functions, {}, new Map(), session);
 
         provider.provideHover(makeDocument("0", "0"), pos0, null);
 
-        assert.strictEqual(reporter.calls.telemetry.length, 0);
+        assert.strictEqual(flush(), null, "nothing counted, so nothing to flush");
     });
 
-    test("does not suppress cmd_hover_miss telemetry for a normal unknown word", () => {
+    test("does not suppress hover_miss counting for a normal unknown word", () => {
         // Regression: guard must only fire for digit-leading words, not all unknowns
-        const reporter = makeMockReporter();
-        const provider = cmd_hover_provider(view_functions, {}, new Map(), reporter);
+        const { session, flush } = makeSession();
+        const provider = cmd_hover_provider(view_functions, {}, new Map(), session);
 
         provider.provideHover(makeDocument("noop", "noop"), pos0, null);
 
-        assert.strictEqual(reporter.calls.telemetry.length, 1);
-        assert.strictEqual(reporter.calls.telemetry[0][0], "cmd_hover_miss");
+        const [, , meas] = flush();
+        assert.strictEqual(meas.hover_miss, 1);
+    });
+
+    test("a session whose reporter throws does not break hover", () => {
+        const reporter = {
+            sendTelemetryEvent: () => {
+                throw new Error("boom");
+            },
+        };
+        const session = create_session(reporter);
+        const provider = cmd_hover_provider(view_functions, {}, new Map(), session);
+
+        assert.doesNotThrow(() => provider.provideHover(makeDocument("noop", "noop"), pos0, null));
+        assert.doesNotThrow(() => session.flush("manual"));
+        const hover = provider.provideHover(makeDocument("abs(x)", "abs"), pos0, null);
+        assert.ok(hover instanceof vscode.Hover, "hover still returned after a failed flush");
     });
 
     test("function hover still works for alphabetic word after guard", () => {
