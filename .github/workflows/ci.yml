@@ -1,0 +1,128 @@
+# Tests that need no Adams install: the adams-cmd-lsp pytest suite, the JS unit
+# suite (`npm run test:unit`, no Adams View) and a VSIX packaging check.
+#
+# Also called from publish.yml (`uses: ./.github/workflows/ci.yml`) so a publish
+# cannot start unless these jobs pass. These jobs deliberately have no
+# `environment` and no `id-token`: Trusted Publishing stays confined to the
+# publish job.
+
+name: CI
+
+on:
+  pull_request:
+    branches: [master, release/next]
+  push:
+    branches: [master, release/next]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  python:
+    name: python (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        # The bundled pygls 3.0 needs Python >= 3.11; older versions would
+        # test a different pygls than the one the extension ships.
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: adams-cmd-lsp/pyproject.toml
+
+      - name: Install adams-cmd-lsp
+        run: python -m pip install -e "adams-cmd-lsp[dev]"
+
+      - name: pytest
+        working-directory: adams-cmd-lsp
+        run: python -m pytest -q
+
+  js-unit:
+    name: js-unit
+    # bundle-lsp uses cmd.exe syntax, so this job is Windows-only.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Resolve latest stable VS Code version
+        id: vscode
+        shell: bash
+        # .vscode-test.js does not pin a version, so @vscode/test-cli downloads
+        # the latest stable. Key the cache on that version.
+        run: |
+          version=$(curl -fsSL https://update.code.visualstudio.com/api/releases/stable | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8'))[0]")
+          echo "VS Code stable: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Holds the downloaded VS Code and the ms-python.* extensions that
+      # @vscode/test-cli installs from package.json extensionDependencies.
+      - uses: actions/cache@v4
+        with:
+          path: .vscode-test
+          key: vscode-test-${{ runner.os }}-${{ steps.vscode.outputs.version }}
+
+      - run: npm ci
+
+      - run: npm run bundle-lsp
+
+      - run: npm run test:unit
+
+  package:
+    name: package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # --no-install needs the local @vscode/vsce devDependency present.
+      - run: npm ci
+
+      - name: Package VSIX
+        # vscode:prepublish runs `npm ci && npm run bundle-lsp`.
+        shell: bash
+        run: npx --no-install vsce package -o adams_vscode.vsix
+
+      - name: VSIX size
+        shell: bash
+        run: |
+          ls -l adams_vscode.vsix
+          echo "VSIX size: $(wc -c < adams_vscode.vsix) bytes"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adams_vscode-vsix-ci
+          path: adams_vscode.vsix
+          if-no-files-found: error
