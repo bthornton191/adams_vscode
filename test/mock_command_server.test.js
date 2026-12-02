@@ -24,7 +24,7 @@ const {
  * `script` is a function (client, events) called on connect; it may write.
  * `onData` is called per chunk with (text, client) so a test can answer "OK".
  */
-function talk(port, { send, onData = () => {}, waitMs = 300 } = {}) {
+function talk(port, { send, onData = () => {}, waitMs = 300, expectReply = true } = {}) {
     return new Promise((resolve) => {
         const t0 = Date.now();
         const result = { chunks: [], closed: false, error: null };
@@ -38,7 +38,10 @@ function talk(port, { send, onData = () => {}, waitMs = 300 } = {}) {
         };
         const rearm = () => {
             clearTimeout(timer);
-            timer = setTimeout(finish, waitMs);
+            // Until the first chunk, wait generously (a loaded host can be slow);
+            // after it, or when silence is the expectation, use the short window.
+            const wait = expectReply && result.chunks.length === 0 ? 2000 : waitMs;
+            timer = setTimeout(finish, wait);
         };
         client.on("data", (d) => {
             result.chunks.push({ text: d.toString(), at: Date.now() - t0 });
@@ -146,7 +149,8 @@ suite("mock_command_server", function () {
 
             mock.configure({ cmdCode: (text) => (text.includes("bad") ? 7 : 0) });
             assert.strictEqual((await talk(mock.port, { send: "cmd bad thing" })).text, "cmd: 7");
-            assert.strictEqual((await talk(mock.port, { send: "cmd good thing" })).text, "cmd: 0");
+            const good = await talk(mock.port, { send: "cmd good thing" });
+            assert.strictEqual(good.text, "cmd: 0", `error=${good.error} closed=${good.closed}`);
         });
 
         test("query sends the description, waits for OK, then sends the data", async () => {
@@ -250,7 +254,7 @@ suite("mock_command_server", function () {
 
         test("silent 'all': request is read but no reply is ever sent, socket stays open", async () => {
             mock.configure({ silent: "all" });
-            const r = await talk(mock.port, { send: "cmd x", waitMs: 300 });
+            const r = await talk(mock.port, { send: "cmd x", waitMs: 300, expectReply: false });
             assert.strictEqual(r.chunks.length, 0);
             assert.strictEqual(r.closed, false);
             assert.deepStrictEqual(mock.requests, [{ type: "cmd", text: "x" }]);
