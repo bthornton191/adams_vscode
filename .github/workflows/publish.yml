@@ -25,7 +25,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Reusable CI (python, js-unit, package). No environment/id-token, so it cannot
+  # reach Trusted Publishing; the publish job waits for it via `needs`.
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   publish:
+    needs: [ci]
     # Manual runs only from master or a tag, so a feature branch can't be published.
     if: github.event_name == 'release' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
     # bundle-lsp and vscode:prepublish use cmd.exe syntax.
