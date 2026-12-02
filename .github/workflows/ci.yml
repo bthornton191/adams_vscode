@@ -107,6 +107,9 @@ jobs:
         with:
           python-version: "3.11"
 
+      # --no-install needs the local @vscode/vsce devDependency present.
+      - run: npm ci
+
       - name: Package VSIX
         # vscode:prepublish runs `npm ci && npm run bundle-lsp`.
         shell: bash

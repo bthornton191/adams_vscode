@@ -1096,7 +1096,11 @@ def test_path_to_uri_posix():
 def test_path_to_uri_windows_style(monkeypatch):
     """Windows-style paths produce a file:///C:/ URI."""
     import os as _os
+    from pathlib import PureWindowsPath
     monkeypatch.setattr(_os, "name", "nt")
+    # os.name == "nt" alone makes Path() raise on posix (Python 3.11 tries to
+    # build a WindowsPath), so swap in the pure class too.
+    monkeypatch.setattr(srv, "Path", PureWindowsPath)
     uri = srv._path_to_uri("C:/Users/ben/project/model.cmd")
     assert uri.startswith("file:///C:")
     assert "model.cmd" in uri
