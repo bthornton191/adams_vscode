@@ -1,7 +1,8 @@
 # Design: consolidate CMD hover and completion into the LSP
 
 Status: **proposal, no implementation.** Ben decides whether to proceed.
-Card: t_541d2ccb. Baseline: `origin/release/next` @ `48012af`, 2026-12-02.
+Baseline: `origin/release/next` @ `938b3ee` (includes PR #35, which rewrote
+`cmd_lsp_client.ts.js`), 2026-12-02. Card: t_541d2ccb.
 All `file:line` references are against that commit. `server.py` is cited in
 today's 3015-line layout (the refactor is deferred).
 
@@ -80,7 +81,7 @@ arguments" for hover/completion. UDEs are not used by hover or completion:
 refresh/scan code (`:1035-1066`, `:2563`, `:2735-2740`, `:2807-2865`).
 
 Server inputs today: all configuration arrives as CLI args built in
-`cmd_lsp_client.ts.js:124-160` and parsed in `server.py:1091-1166`; settings
+`cmd_lsp_client.ts.js:166-202` and parsed in `server.py:1091-1166`; settings
 change live through `did_change_configuration` (`server.py:2434-2522`), which
 reads only the `msc-adams.linter.*` sub-tree (`:2448-2450`). There is **no
 `initialize` handler** and no use of `initializationOptions` (grep, 2026-12-02).
@@ -90,13 +91,25 @@ There is no telemetry channel from the server (no `reporter`/telemetry symbol in
 Client facts the design depends on:
 
 * Document selector is the same as the JS providers': `file` scheme,
-  `adams_cmd` (`cmd_lsp_client.ts.js:176`).
+  `adams_cmd` (`cmd_lsp_client.ts.js:218`).
 * `msc-adams.linter.enabled=false` means **no server process at all**
-  (`cmd_lsp_client.ts.js:93-101`). Interpreter is
-  `linter.pythonPath` → `python.defaultInterpreterPath` → bare `python` (`:105-109`).
-  A failed start is logged and swallowed (`:202-213`).
+  (`cmd_lsp_client.ts.js:126-134`).
+* Launch is **asynchronous**: `_start_client` first resolves the interpreter
+  (`resolve_python`, `:141-146`; `src/cmd_lsp_python.ts.js:80`), then builds the
+  client in `_launch_client` (`:149-266`). Order: `linter.pythonPath` →
+  the Python extension's active environment (only if Python ≥ 3.11,
+  `cmd_lsp_python.ts.js:19`, `:112`) → `python.defaultInterpreterPath` → bare
+  `python` (`cmd_lsp_client.ts.js:136-139`, `cmd_lsp_python.ts.js:4-8`).
+  The `client` field is assigned only after that resolve completes (`:228`),
+  and a resolve that loses to a newer restart/stop is dropped
+  (`restart_generation`, `:140-144`, `:343`).
+  A failed `client.start()` is logged and swallowed (`:244-255`).
 * Restart keys are `linter.macroPaths`, `linter.enabled`, `linter.pythonPath`
-  (`:13-17`); all other settings are pushed live.
+  (`:13-17`, applied at `:273-283`); all other settings are pushed live.
+  A second restart trigger exists: a change of the Python extension's active
+  environment restarts the server when `linter.pythonPath` is unset, the server
+  is enabled and running, and the newly resolved interpreter differs from the
+  current one (`:294-329`).
 
 ### 1.3 Shared algorithms that exist in three places
 
@@ -140,7 +153,7 @@ Options for docs / JSON:
 
 | | A(i) Move into the package, `package-data` | A(ii) Copy at bundle time | B `initializationOptions` resource path | C CLI `--resources-dir` |
 |---|---|---|---|---|
-| Mechanism | `git mv` the doc dirs under `adams-cmd-lsp/adams_cmd_lsp/data/`; extend package-data patterns (`data/*.json` does **not** match `*.md` or sub-dirs, `pyproject.toml:20`) | node script copies `resources/**` into the package dir before `pip install` (cmd.exe-only script today, `package.json:756`) | extension passes `context.asAbsolutePath("resources")` in client options; server adds an `initialize` handler | extension adds an arg next to `--schema`-style args (`cmd_lsp_client.ts.js:124-160`, `server.py:1106-1110`) |
+| Mechanism | `git mv` the doc dirs under `adams-cmd-lsp/adams_cmd_lsp/data/`; extend package-data patterns (`data/*.json` does **not** match `*.md` or sub-dirs, `pyproject.toml:20`) | node script copies `resources/**` into the package dir before `pip install` (cmd.exe-only script today, `package.json:756`) | extension passes `context.asAbsolutePath("resources")` in client options; server adds an `initialize` handler | extension adds an arg next to `--schema`-style args (`cmd_lsp_client.ts.js:166-202`, `server.py:1106-1110`) |
 | Self-contained server (CLI, other editors, Nicky) | yes | yes | no — consumer must supply the path | no — same |
 | Source of truth | one (moved) | two (copy is generated, gitignored) | one (unchanged) | one |
 | Fresh clone runs pytest on docs | yes | no — needs a build step first | yes (path = repo `resources/`) | yes |
@@ -267,10 +280,10 @@ These assert today's split and must flip in the step that moves each feature:
 
 | # | Risk | Evidence | Mitigation |
 |---|---|---|---|
-| R1 | Hover/completion currently work with no Python | server start failure is swallowed (`cmd_lsp_client.ts.js:202-213`); `linter.enabled=false` → no server (`:93-101`) | JS stays as fallback until a decision (§5.1); ownership predicate requires a *running* client (§3.1) |
+| R1 | Hover/completion currently work with no Python | server start failure is swallowed (`cmd_lsp_client.ts.js:244-255`); `linter.enabled=false` → no server (`:126-134`); an interpreter below 3.11 is skipped, not an error (`cmd_lsp_python.ts.js:10-12`) | JS stays as fallback until a decision (§5.1); ownership predicate requires a *running* client (§3.1) |
 | R2 | Duplicate items/hovers when both providers answer | VS Code merges results from all registered providers of a kind (VS Code API behavior, not verified in this repo) | ownership is exclusive per feature (§3.1) |
 | R3 | `server.py` is a collision hotspot (3015 lines; hover at `:1514`, completion at `:1790`) | refactor deferred | put new logic in new modules; only touch the two handlers, `main()` (`:1087`) and `did_change_configuration` (`:2434`) in `server.py` |
-| R4 | Initial settings not guaranteed to reach the server before first request | `--severity` comment: "the arg only seeds startup" (`cmd_lsp_client.ts.js:155-156`); initial `didChangeConfiguration` delivery is not relied on anywhere | seed the feature list via `initializationOptions`; use `didChangeConfiguration` only for live changes. Verify in step 2 |
+| R4 | Initial settings not guaranteed to reach the server before first request | `--severity` comment: "the arg only seeds startup" (`cmd_lsp_client.ts.js:197-198`); initial `didChangeConfiguration` delivery is not relied on anywhere | seed the feature list via `initializationOptions`; use `didChangeConfiguration` only for live changes. Verify in step 2 |
 | R5 | Telemetry continuity | event names in §1.1 row T | server emits a custom notification; client forwards to the optional reporter with the same event names plus `source=lsp` |
 | R6 | `extension_activated` payload depends on JS loading docs | `extension.ts.js:318`, `:327-328` | report from the server's resource-load log, or drop and document |
 | R7 | Double activation cost today | docs read synchronously in `activate()` (`extension.ts.js:37-125`) | consolidation removes it from the extension host; only a gain |
@@ -305,10 +318,17 @@ Semantics, **exclusive per feature**:
   categories the LSP owns, so ownership can be split inside one `provideCompletionItems`
   call (functions from LSP, arguments from JS, and so on).
 * "Client is running" = a new `lsp.is_running()` on the `cmd_lsp_client` return
-  object (`cmd_lsp_client.ts.js:257`), true only after `client.start()` resolves
-  (`:193-201`) and false after stop / failed start (`:202-213`). This is what
-  makes R1 safe: no Python, linter disabled, or crashed server → JS answers, as
-  it does today.
+  object (today `{ start, stop }`, `cmd_lsp_client.ts.js:349`), true only after
+  `client.start()` resolves (`:235-243`) and false after stop, restart or failed
+  start (`:244-255`). Interpreter resolution is async (`:141-146`) and the
+  `client` field is only set in `_launch_client` (`:228`), so the predicate must
+  also be false during the *starting* window (resolve + `client.start()` in
+  flight) and during any restart (`_restart`, `:89-105`; python-env restart,
+  `:325`). Implementation: a boolean set in the `start()` success callback and
+  cleared in `_restart` / `stop` / the failure callback, guarded by
+  `restart_generation` so a stale callback cannot set it. This is what makes R1
+  safe: no Python, linter disabled, crashed server or restart in progress → JS
+  answers, as it does today.
 * Server side: a module global `_builtin_features` (default empty, so existing
   tests at §2.4 stay valid until each step flips them), seeded from
   `initializationOptions.builtinFeatures` and updated live from
@@ -356,7 +376,7 @@ JS providers 632 lines, JS tests 1470, macro completion/hover in the server
 | Step | Change | Ships / flag | Test strategy | Est. size |
 |---|---|---|---|---|
 | **0. Parity corpus** | Extract the cases in `test/cmd_hover_provider.test.js` and `test/cmd_completion_provider.test.js` into a shared JSON fixture (input lines, cursor, expected labels/doc keys) over the **real** schema and data; a mocha runner and a pytest runner both consume it. Record the §2.1–2.3 examples as expected-divergence entries | tests only; no behavior change | the corpus *is* the test. JS runner proves the corpus matches current JS; pytest runner is marked `xfail` per feature until its step | ~300 LOC test + fixture; **1.5 d** |
-| **1. Resource plumbing** | `builtin_docs.py` + `initialize` handler reading `initializationOptions.resourcesDir`; `--resources-dir` and env fallback; extension passes `context.asAbsolutePath("resources")` (`cmd_lsp_client.ts.js:175-184`). Nothing consumes the docs yet except a startup log line (counts, for R6) | none | pytest: resolution order, missing dir, spaces/unicode in path, lazy lookup, filename normalization incl. the orphan file and the 0-collision property (§2.3); JS: client options include the path (extend `test/cmd_lsp_client.test.js`). Spike inside this step: confirm pygls `INITIALIZE` handler (§1.4) | ~150 py + ~30 js + ~150 test; **1 d** |
+| **1. Resource plumbing** | `builtin_docs.py` + `initialize` handler reading `initializationOptions.resourcesDir`; `--resources-dir` and env fallback; extension passes `context.asAbsolutePath("resources")` (`cmd_lsp_client.ts.js:217-226`). Nothing consumes the docs yet except a startup log line (counts, for R6) | none | pytest: resolution order, missing dir, spaces/unicode in path, lazy lookup, filename normalization incl. the orphan file and the 0-collision property (§2.3); JS: client options include the path (extend `test/cmd_lsp_client.test.js`). Spike inside this step: confirm pygls `INITIALIZE` handler (§1.4) | ~150 py + ~30 js + ~150 test; **1 d** |
 | **2. Flag + ownership plumbing + telemetry channel** | setting, `lsp.is_running()`, `lsp_owns(feature)` predicate passed to both JS providers, server `_builtin_features`, `didChangeConfiguration` branch, `adams/telemetry` notification + client forwarder. No feature moved | flag exists, default `[]` | JS: predicate truth table incl. client down/starting/restarting, call-time read (change setting, no restart); pytest: flag parsing, seeding from init options, live update, ignored invalid values (mirror `server.py:2480-2482` severity handling); update `test/extension_activation.test.js:63-90` only if registration changes (it does not here). Verify R4 (initial delivery) | ~100 js + ~80 py + ~200 test; **1.5 d** |
 | **3. Hover** (`hoverFunction`, `hoverCommand`) | `builtin_hover.py`; abbreviation-aware, continuation-aware, positional; command beats function (H3); comment/digit guards via `_find_comment_start`; telemetry events with the JS names | flag opt-in; default stays `[]` | corpus hover cases flip from `xfail` to pass; add P4/P5 cases; update `lsp-tests/test_server.py:1414` to assert `None` only when the feature is **not** enabled and a doc when it is; keep the macro hover tests (`:1359-1700`) green; mocha test that the JS hover skips when owned | ~250 py + ~300 test; **3 d** |
 | **4. Function + command-word completion** (`completeFunction`, `completeCommandWord`) | `builtin_completion.py` part 1; C5 `!` suppression stays; case-insensitive (B1); `CompletionItem.command` re-trigger (B3) | opt-in | corpus; flip `test_completion.py:354`/`:449` per flag; verify `$param` merge (`:720`) and no duplicate items with JS (R2) | ~250 py + ~250 test; **2 d** |
