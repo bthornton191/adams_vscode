@@ -88,6 +88,20 @@
     - [Improvements to the Adams View Python stub files](#improvements-to-the-adams-view-python-stub-files)
     - [Improvements to Debugger](#improvements-to-debugger)
 
+## [Unreleased]
+
+- **Added** `src/telemetry_events.ts.js`, a helper through which every telemetry event is now sent (`send_event`, `send_error`, `start_timer`). It is null-safe, never lets a reporter error reach a feature, and always sends at least one property.
+- **Added** `docs/telemetry.md`, a catalog of every event with its properties, measurements and error categories. Linked from a new "Telemetry" section in the README.
+- **Fixed** events sent with no properties (`lsp_started`, `lsp_disabled`, `aview_no_processes_found`, `run_solver`, most `open_in_view`) reached Azure with empty `customDimensions`, losing the `common.*` properties (extension version, VS Code session id, OS). VS Code's telemetry logger puts the common properties beside `properties` when `properties` is falsy, and the library's App Insights client only reads `properties`. Every event now carries `schema: "2"`, so the common properties survive.
+- **Changed** the command events `run_file`, `run_selection`, `open_view_here`, `open_in_view`, `open_adams_terminal`, `run_solver`, `debug_solver`, `aview_debugger_attaching`, `aview_debugger_attached`, `debugger_attach_failed`, `aview_no_processes_found`, `aview_process_list_failed`, `make_macro_header`, `make_macro_header_failed`, `load_stub_files` and `add_adams_site_packages_*` now carry an `outcome` property (`ok` | `fail`), an `error_category` on failure and a `duration_ms` measurement.
+- **Telemetry schema changes**
+  - New property `schema` (`"2"`) on every event.
+  - New properties `outcome`, `error_category` and measurement `duration_ms` on the command events listed above. Event names are unchanged; success and failure still share a name, split them with `outcome`.
+  - Success events for `open_view_here`, `open_in_view` and `run_solver` are now sent after the terminal is created and the command is written, not before, so a failed launch no longer also counts as a success. `debug_solver` success is now sent after the debugger attach succeeds (it was sent before the attach, so a failed attach counted as both).
+  - `load_stub_files` is now sent after the settings update succeeds (previously before it), once per setting changed, and a failed update is reported with `error_category: settings_update_failed`. The `path` property is **removed** (it contained the user's home directory).
+  - `add_adams_site_packages_to_extraPaths` / `_to_autoComplete`: same: sent after the update, `path` **removed**, failures reported.
+  - `aview_no_processes_found` gains `outcome: "fail"` and `error_category: "no_aview_process"`.
+
 ## 2.5.1 (December 1st 2026)
 
 - **Fixed** the Marketplace rejected 2.5.0 because the extension icon (`images/adams.png`, 1228x1225) exceeded its 1024x1024 limit. The icon is now 512x512. 2.5.0 was never published; 2.5.1 is its first Marketplace release.

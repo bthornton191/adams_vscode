@@ -1,6 +1,7 @@
 const vscode = require("vscode");
 const path = require("path");
 const fs = require("fs");
+const { send_event } = require("./telemetry_events.ts.js");
 
 /**
  * @returns {vscode.DocumentLinkProvider}
@@ -53,13 +54,12 @@ function link_provider(reporter = null) {
                 }
             }
 
-            if (reporter) {
-                reporter.sendTelemetryEvent(
-                    "link_provider_links_found",
-                    { document_language: document.languageId },
-                    { link_count: links.length },
-                );
-            }
+            send_event(
+                reporter,
+                "link_provider_links_found",
+                { document_language: document.languageId },
+                { link_count: links.length },
+            );
 
             return links;
         },

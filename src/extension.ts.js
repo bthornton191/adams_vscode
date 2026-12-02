@@ -1,6 +1,7 @@
 const path = require("path");
 const vscode = require("vscode");
 const { create_reporter } = require("./telemetry.ts.js");
+const { send_event, send_error } = require("./telemetry_events.ts.js");
 const fs = require("fs");
 const { open_in_view } = require("./open_in_view.ts");
 const { open_view_here } = require("./open_view_here.ts.js");
@@ -49,12 +50,10 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
         output_channel.appendLine(
             `[${new Date().toLocaleTimeString()}]: Failed to load function docs: ${err.message}`,
         );
-        if (reporter) {
-            reporter.sendTelemetryErrorEvent("resource_load_failed", {
-                resource_type: "function_docs",
-                error_message: err.message,
-            });
-        }
+        send_error(reporter, "resource_load_failed", {
+            resource_type: "function_docs",
+            error_message: err.message,
+        });
     }
 
     // ---------------------------------------------------------------------------
@@ -103,12 +102,10 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
         output_channel.appendLine(
             `[${new Date().toLocaleTimeString()}]: Failed to load command definitions: ${err.message}`,
         );
-        if (reporter) {
-            reporter.sendTelemetryErrorEvent("resource_load_failed", {
-                resource_type: "command_definitions",
-                error_message: err.message,
-            });
-        }
+        send_error(reporter, "resource_load_failed", {
+            resource_type: "command_definitions",
+            error_message: err.message,
+        });
     }
 
     const command_docs = new Map();
@@ -316,7 +313,8 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     output_channel.appendLine(`[${new Date().toLocaleTimeString()}] MSC Adams Extension Activated`);
     if (reporter) {
         const config = vscode.workspace.getConfiguration("msc-adams");
-        reporter.sendTelemetryEvent(
+        send_event(
+            reporter,
             "extension_activated",
             {
                 schema_loaded: String(!!command_tree),

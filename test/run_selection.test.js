@@ -704,6 +704,8 @@ suite("run_selection reporter telemetry", () => {
                     vscode.workspace.getConfiguration = originalGet;
                     assert.strictEqual(reporter.calls.errors.length, 1);
                     assert.strictEqual(reporter.calls.errors[0][0], "sendAviewCommands");
+                    assert.strictEqual(reporter.calls.errors[0][1].error_type, "connection");
+                    assert.strictEqual(reporter.calls.errors[0][1].schema, "2");
                     done();
                 })();
             });

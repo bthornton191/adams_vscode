@@ -1,7 +1,9 @@
 const vscode = require("vscode");
+const { start_timer } = require("./telemetry_events.ts.js");
 
 function make_macro_header(reporter = null) {
     return () => {
+        const timer = start_timer();
         try {
             const activeEditor = vscode.window.activeTextEditor;
             if (activeEditor) {
@@ -15,17 +17,13 @@ function make_macro_header(reporter = null) {
                 languageId: "adams_cmd",
                 name: "Macro Header",
             });
-            if (reporter) {
-                reporter.sendTelemetryEvent("make_macro_header", {
-                    editor_active: String(!!activeEditor),
-                });
-            }
+            timer.ok(reporter, "make_macro_header", {
+                editor_active: String(!!activeEditor),
+            });
         } catch (err) {
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("make_macro_header_failed", {
-                    error_message: err.message,
-                });
-            }
+            timer.fail(reporter, "make_macro_header_failed", "command_failed", {
+                error_message: err.message,
+            });
         }
     };
 }

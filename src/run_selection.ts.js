@@ -3,6 +3,7 @@ const fs = require("fs");
 const net = require("net");
 const temp = require("temp").track();
 const { getPort } = require("./aview.ts.js");
+const { start_timer, send_error } = require("./telemetry_events.ts.js");
 
 const sub_lib_name = vscode.workspace
     .getConfiguration("msc-adams")
@@ -54,6 +55,7 @@ function run_selection(output_channel, entire_file = false, reporter = null, don
  * @returns {Object}
  */
 function getAviewCommand(editor, text, entire_file, reporter = null) {
+    const timer = start_timer();
     const sub_lib_name = vscode.workspace
         .getConfiguration("msc-adams")
         .get("runInAdams.substituteSelf");
@@ -64,34 +66,23 @@ function getAviewCommand(editor, text, entire_file, reporter = null) {
         fs.writeSync(temp_file.fd, text);
         fs.closeSync(temp_file.fd);
         var cmd = `file command read file_name = "${temp_file.path}"`;
-        if (entire_file && reporter) {
-            reporter.sendTelemetryEvent("run_file", {
-                language: "adams_cmd",
-                has_self_substitution: String(text.includes("$_self")),
-            });
-        } else if (reporter) {
-            reporter.sendTelemetryEvent("run_selection", {
-                language: "adams_cmd",
-                has_self_substitution: String(text.includes("$_self")),
-            });
-        }
+        timer.ok(reporter, entire_file ? "run_file" : "run_selection", {
+            language: "adams_cmd",
+            has_self_substitution: String(text.includes("$_self")),
+        });
     } else if (editor.document.languageId == "python" && entire_file) {
         // If the current file is a Python file
         // Get the current file name
         let file = vscode.window.activeTextEditor.document.fileName;
         var cmd = `file python read file_name = "${file}"`;
-        if (reporter) {
-            reporter.sendTelemetryEvent("run_file", { language: "python" });
-        }
+        timer.ok(reporter, "run_file", { language: "python" });
     } else if (editor.document.languageId == "python") {
         // If the current file is a Python file, do some formatting
         let temp_file = temp.openSync({ suffix: ".py" });
         fs.writeSync(temp_file.fd, text);
         fs.closeSync(temp_file.fd);
         var cmd = `file python read file_name = "${temp_file.path}"`;
-        if (reporter) {
-            reporter.sendTelemetryEvent("run_selection", { language: "python" });
-        }
+        timer.ok(reporter, "run_selection", { language: "python" });
     }
     return cmd;
 }
@@ -137,11 +128,10 @@ function sendAviewCommands(output_channel, cmd, done, reporter = null) {
                 "Please ensure that Adams View is open and the Command Server is running. " +
                 "You can start the command server in Adams View by going to Tools>Command Server.",
         );
-        if (reporter)
-            reporter.sendTelemetryErrorEvent("sendAviewCommands", {
-                error_type: "connection",
-                error_message: err.toString(),
-            });
+        send_error(reporter, "sendAviewCommands", {
+            error_type: "connection",
+            error_message: err.toString(),
+        });
         done();
     });
 }

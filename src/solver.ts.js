@@ -1,5 +1,6 @@
 const path = require("path");
 const fs = require("fs");
+const { start_timer } = require("./telemetry_events.ts.js");
 const { getAdamsTerminalOptions } = require("./open_adams_terminal.ts.js");
 
 /**
@@ -167,6 +168,7 @@ function run_solver(context, output_channel, reporter) {
 
     return function (uri) {
         var vscode = require("vscode");
+        var timer = start_timer();
         if (process.platform !== "win32") {
             vscode.window.showWarningMessage(
                 "Run in Adams Solver is only available on Windows.",
@@ -176,11 +178,9 @@ function run_solver(context, output_channel, reporter) {
 
         var mdiBat = validateMdiBat();
         if (!mdiBat) {
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("run_solver", {
-                    error_type: "config_missing",
-                });
-            }
+            timer.fail(reporter, "run_solver", "config_missing", {
+                error_type: "config_missing",
+            });
             return;
         }
 
@@ -195,7 +195,6 @@ function run_solver(context, output_channel, reporter) {
                 " ru-s " +
                 acfBase,
         );
-        if (reporter) reporter.sendTelemetryEvent("run_solver");
 
         try {
             var opts = getAdamsTerminalOptions(context);
@@ -204,16 +203,15 @@ function run_solver(context, output_channel, reporter) {
             var terminal = vscode.window.createTerminal(opts);
             terminal.show();
             terminal.sendText('"' + mdiBat + '" ru-s ' + acfBase, true);
+            timer.ok(reporter, "run_solver");
         } catch (error) {
             output_channel.appendLine(
                 "[" + new Date().toLocaleTimeString() + "]: error: " + error.message,
             );
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("run_solver", {
-                    error_type: "terminal_error",
-                    error_message: error.message,
-                });
-            }
+            timer.fail(reporter, "run_solver", "terminal_error", {
+                error_type: "terminal_error",
+                error_message: error.message,
+            });
         }
     };
 }
@@ -281,6 +279,7 @@ function debug_solver(context, output_channel, reporter) {
 
     return async function (uri) {
         var vscode = require("vscode");
+        var timer = start_timer();
 
         function log(msg) {
             output_channel.appendLine("[" + new Date().toLocaleTimeString() + "]: " + msg);
@@ -295,11 +294,9 @@ function debug_solver(context, output_channel, reporter) {
 
         var mdiBat = validateMdiBat();
         if (!mdiBat) {
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("debug_solver", {
-                    error_type: "config_missing",
-                });
-            }
+            timer.fail(reporter, "debug_solver", "config_missing", {
+                error_type: "config_missing",
+            });
             return;
         }
 
@@ -319,11 +316,9 @@ function debug_solver(context, output_channel, reporter) {
                         );
                     }
                 });
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("debug_solver", {
-                    error_type: "cpptools_missing",
-                });
-            }
+            timer.fail(reporter, "debug_solver", "cpptools_missing", {
+                error_type: "cpptools_missing",
+            });
             return;
         }
 
@@ -337,11 +332,9 @@ function debug_solver(context, output_channel, reporter) {
                 "The Adams solver cannot run from a directory whose path contains " +
                     "'!' or '&'. Please move the model to a different directory.",
             );
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("debug_solver", {
-                    error_type: "bad_path",
-                });
-            }
+            timer.fail(reporter, "debug_solver", "bad_path", {
+                error_type: "bad_path",
+            });
             return;
         }
 
@@ -356,11 +349,9 @@ function debug_solver(context, output_channel, reporter) {
                 vscode.window.showErrorMessage(
                     "Configured solver user library not found: " + configuredLib,
                 );
-                if (reporter) {
-                    reporter.sendTelemetryErrorEvent("debug_solver", {
-                        error_type: "userlib_missing",
-                    });
-                }
+                timer.fail(reporter, "debug_solver", "userlib_missing", {
+                    error_type: "userlib_missing",
+                });
                 return;
             }
             userDll = configuredLib;
@@ -372,11 +363,9 @@ function debug_solver(context, output_channel, reporter) {
                         "subroutine DLL with debug info (a matching .pdb must sit beside " +
                         "the .dll), or set 'msc-adams.solver.userLib'.",
                 );
-                if (reporter) {
-                    reporter.sendTelemetryErrorEvent("debug_solver", {
-                        error_type: "no_debug_dll",
-                    });
-                }
+                timer.fail(reporter, "debug_solver", "no_debug_dll", {
+                    error_type: "no_debug_dll",
+                });
                 return;
             } else if (candidates.length === 1) {
                 userDll = candidates[0];
@@ -433,12 +422,10 @@ function debug_solver(context, output_channel, reporter) {
             vscode.window.showErrorMessage(
                 "Failed to prepare solver debug launcher: " + err.message,
             );
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("debug_solver", {
-                    error_type: "shim_write_failed",
-                    error_message: err.message,
-                });
-            }
+            timer.fail(reporter, "debug_solver", "shim_write_failed", {
+                error_type: "shim_write_failed",
+                error_message: err.message,
+            });
             return;
         }
 
@@ -479,12 +466,10 @@ function debug_solver(context, output_channel, reporter) {
             );
         } catch (error) {
             log("error: " + error.message);
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("debug_solver", {
-                    error_type: "terminal_error",
-                    error_message: error.message,
-                });
-            }
+            timer.fail(reporter, "debug_solver", "terminal_error", {
+                error_type: "terminal_error",
+                error_message: error.message,
+            });
             return;
         }
 
@@ -500,16 +485,13 @@ function debug_solver(context, output_channel, reporter) {
                     "have failed to start \u2014 check the Adams terminal for errors.",
             );
             if (terminal) terminal.show();
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("debug_solver", {
-                    error_type: "handshake_timeout",
-                });
-            }
+            timer.fail(reporter, "debug_solver", "handshake_timeout", {
+                error_type: "handshake_timeout",
+            });
             return;
         }
 
         log("Solver started and paused (PID " + hs.pid + "). Attaching debugger...");
-        if (reporter) reporter.sendTelemetryEvent("debug_solver");
 
         // Attach the C/C++ debugger to the paused solver process.
         try {
@@ -522,14 +504,14 @@ function debug_solver(context, output_channel, reporter) {
         } catch (err) {
             log("Failed to attach debugger: " + err.message);
             if (terminal) terminal.show();
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("debug_solver", {
-                    error_type: "attach_failed",
-                    error_message: err.message,
-                });
-            }
+            timer.fail(reporter, "debug_solver", "attach_failed", {
+                error_type: "attach_failed",
+                error_message: err.message,
+            });
             return;
         }
+
+        timer.ok(reporter, "debug_solver");
 
         // Clean up the generated shim dir + handshake file once the hidden
         // terminal closes (i.e. the ru-user chain has finished). Keyed to the
