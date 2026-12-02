@@ -54,3 +54,4 @@ test/files/user_sub_test/slv_c_utils.h
 /adams-cmd-lsp/.venv/
 /adams-cmd-lsp/.coverage
 qa_lint_results.csv
+coverage/

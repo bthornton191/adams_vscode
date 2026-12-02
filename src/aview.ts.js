@@ -280,3 +280,5 @@ exports.send_cmd = send_cmd;
 exports.send_query = send_query;
 exports.getTimeoutMs = getTimeoutMs;
 exports.getPort = getPort;
+exports.parseDescription = parseDescription;
+exports.parseData = parseData;
