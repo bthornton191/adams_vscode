@@ -6,10 +6,14 @@ const vscode = require("vscode");
 const os = require("os");
 const { run_selection, createLibIfNotExist, sub_lib_name, format_adams_cmd } = require("../src/run_selection.ts.js");
 const { evaluate_exp, getPort } = require("../src/aview.ts.js");
-const { waitForAdamsConnection } = require("./utils.js");
+const { waitForAdamsConnection, logLine } = require("./utils.js");
+const { stubAviewPort, getClosedPort } = require("./mock_command_server.js");
 const { startAdamsView, killAdamsIfRunningInDir } = require("./global_fixture.cjs");
 
-output_channel = vscode.window.createOutputChannel("MSC Adams Testing");
+const output_channel = vscode.window.createOutputChannel("MSC Adams Testing");
+
+// aview.log of the Adams View that `npm test` launches (see global_fixture.cjs).
+const MAIN_LOG = path.join(__dirname, "working_directory", "aview.log");
 
 suite("createLibIfNotExist Test Suite", () => {
     var lib_name = "";
@@ -73,7 +77,7 @@ suite("run_selection(entire_file = False) on python Test Suite", () => {
         );
 
         // Log a blank line to ensure the test doesn't use a previous result
-        await new Promise((resolve) => logLine("run_selection.py", resolve));
+        await logLine("run_selection.py", { logFilePath: MAIN_LOG });
 
         const tempFilePath = path.join(os.tmpdir(), "run_selection.py");
         const tempFileContent = "print('this should be shown')\nprint('this should not be shown')";
@@ -144,7 +148,7 @@ suite("run_selection(entire_file = True) on python Test Suite", () => {
         );
 
         // Log a blank line to ensure the test doesn't use a previous result
-        await new Promise((resolve) => logLine("run_selection_entire_file.py", resolve));
+        await logLine("run_selection_entire_file.py", { logFilePath: MAIN_LOG });
 
         const tempFilePath = path.join(os.tmpdir(), "run_selection_entire_file.py");
         const tempFileContent = "print('this should be shown')\nprint('this should ALSO be shown')";
@@ -216,7 +220,7 @@ suite("run_selection(entire_file = False) on cmd Test Suite", () => {
         );
 
         // Log a blank line to ensure the test doesn't use a previous result
-        await new Promise((resolve) => logLine("run_selection.cmd", resolve));
+        await logLine("run_selection.cmd", { logFilePath: MAIN_LOG });
 
         const tempFilePath = path.join(os.tmpdir(), "run_selection.cmd");
         const tempFileContent =
@@ -289,7 +293,7 @@ suite("run_selection(entire_file = False) on cmd when $_self is in the file Test
         );
 
         // Log a blank line to ensure the test doesn't use a previous result
-        await new Promise((resolve) => logLine("run_selection_self.cmd", resolve));
+        await logLine("run_selection_self.cmd", { logFilePath: MAIN_LOG });
 
         const tempFilePath = path.join(os.tmpdir(), "run_selection_self.cmd");
         const tempFileContent =
@@ -362,7 +366,7 @@ suite("run_selection(entire_file = True) on cmd Test Suite", () => {
         );
 
         // Log a blank line to ensure the test doesn't use a previous result
-        await new Promise((resolve) => logLine("run_selection_entire_file.cmd", resolve));
+        await logLine("run_selection_entire_file.cmd", { logFilePath: MAIN_LOG });
 
         // create a file in the user's temp directory
         const tempFilePath = path.join(os.tmpdir(), "run_selection_entire_file.cmd");
@@ -429,7 +433,7 @@ suite("run_selection(entire_file = True) on cmd with macro parameters Test Suite
         );
 
         // Log a blank line to ensure the test doesn't use a previous result
-        await new Promise((resolve) => logLine("run_selection_entire_file.cmd", resolve));
+        await logLine("run_selection_entire_file.cmd", { logFilePath: MAIN_LOG });
 
         // create a file in the user's temp directory
         const tempFilePath = path.join(os.tmpdir(), "run_selection_entire_file.cmd");
@@ -527,7 +531,7 @@ suite("aviewPortNumber configuration Test Suite", () => {
         );
 
         // Log a blank line to ensure the test doesn't use a previous result
-        await new Promise((resolve) => logLine("port_config_test.py", resolve));
+        await logLine("port_config_test.py", { logFilePath: path.join(tempTestDir, "aview.log") });
 
         const tempFilePath = path.join(os.tmpdir(), "port_config_test.py");
         const tempFileContent =
@@ -597,13 +601,6 @@ suite("aviewPortNumber configuration Test Suite", () => {
         assert.strictEqual(currentPort, alternatePort);
     });
 });
-
-function logLine(line = "", done = () => {}) {
-    const client = new net.Socket();
-    client.connect(getPort(), "localhost", function () {
-        client.write(`cmd var set var=.mdi.tmpstr str=(eval(str_print('! > ${line}')))`, done());
-    });
-}
 
 async function checkForcheVscodeLib(lib_name, done = () => {}) {
     async function check(suffix, done) {
@@ -684,29 +681,35 @@ suite("run_selection reporter telemetry", () => {
         };
     }
 
-    test("sendAviewCommands sends error telemetry when Adams is not reachable", (done) => {
-        // Use a port no server is listening on so the connection fails immediately
+    // Whatever the test does, getConfiguration must be the original afterwards.
+    const originalGetConfiguration = vscode.workspace.getConfiguration;
+    teardown(() => {
+        assert.strictEqual(
+            vscode.workspace.getConfiguration,
+            originalGetConfiguration,
+            "vscode.workspace.getConfiguration was left patched",
+        );
+    });
+
+    test("sendAviewCommands sends error telemetry when Adams is not reachable", async () => {
         const reporter = makeMockReporter();
 
-        // Temporarily point to a port nothing is listening on
-        const originalGet = vscode.workspace.getConfiguration;
-        vscode.workspace.getConfiguration = (section) => ({
-            get: (key) => (key === "aviewPortNumber" ? 19999 : null),
-            update: () => Promise.resolve(),
-        });
+        // Point at a port nothing is listening on. The stub is restored in
+        // `finally`, so a failing assertion cannot leak it into later suites.
+        const deadPort = await new Promise((resolve) => getClosedPort(resolve));
+        const restorePort = stubAviewPort(deadPort);
+        try {
+            const tempFilePath = path.join(os.tmpdir(), "reporter_test.py");
+            fs.writeFileSync(tempFilePath, "print('hello')");
 
-        const tempFilePath = path.join(os.tmpdir(), "reporter_test.py");
-        fs.writeFileSync(tempFilePath, "print('hello')");
+            const document = await vscode.workspace.openTextDocument(tempFilePath);
+            await vscode.window.showTextDocument(document);
+            await new Promise((resolve) => run_selection(output_channel, false, reporter, resolve)());
 
-        vscode.workspace.openTextDocument(tempFilePath).then((document) => {
-            vscode.window.showTextDocument(document).then(() => {
-                run_selection(output_channel, false, reporter, () => {
-                    vscode.workspace.getConfiguration = originalGet;
-                    assert.strictEqual(reporter.calls.errors.length, 1);
-                    assert.strictEqual(reporter.calls.errors[0][0], "sendAviewCommands");
-                    done();
-                })();
-            });
-        });
+            assert.strictEqual(reporter.calls.errors.length, 1);
+            assert.strictEqual(reporter.calls.errors[0][0], "sendAviewCommands");
+        } finally {
+            restorePort();
+        }
     });
 });

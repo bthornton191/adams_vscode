@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { activate } = require("../src/extension.ts");
 
-output_channel = vscode.window.createOutputChannel("MSC Adams Testing");
+const output_channel = vscode.window.createOutputChannel("MSC Adams Testing");
 
 // Define module-level asAbsolutePath function
 function asAbsolutePath(relativePath) {

@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { add_adams_site_packages } = require("../src/add_adams_site_packages.ts.js");
 
-output_channel = vscode.window.createOutputChannel("MSC Adams Testing");
+const output_channel = vscode.window.createOutputChannel("MSC Adams Testing");
 
 suite("add_adams_site_packages Test Suite", () => {
     const settingsPath = path.join(

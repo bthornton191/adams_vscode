@@ -1,4 +1,5 @@
-const { evaluate_exp } = require("../src/aview.ts.js");
+const net = require("net");
+const { evaluate_exp, getPort } = require("../src/aview.ts.js");
 const path = require("path");
 const fs = require("fs");
 
@@ -112,7 +113,137 @@ function listTestFiles({ unitOnly = false } = {}, dir = __dirname) {
         .map((f) => path.join(dir, f));
 }
 
+/**
+ * Poll `fn` until it returns a truthy value, and resolve with that value.
+ * `fn` may be async; a throw or a falsy result means "not yet". Rejects with a
+ * descriptive error once `timeoutMs` has passed (also when a single `fn` call
+ * hangs), so a broken feature fails the test instead of hitting the 300 s
+ * mocha timeout.
+ *
+ * @param {() => any} fn
+ * @param {{timeoutMs?: number, intervalMs?: number, description?: string}} [options]
+ * @returns {Promise<any>}
+ */
+async function waitFor(fn, { timeoutMs = 30000, intervalMs = 250, description = "condition" } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    let last = "no result yet";
+    for (;;) {
+        const remaining = deadline - Date.now();
+        let timer;
+        try {
+            const value = await Promise.race([
+                Promise.resolve().then(fn),
+                new Promise((_, reject) => {
+                    timer = setTimeout(
+                        () => reject(Object.assign(new Error("attempt still pending"), { pendingAttempt: true })),
+                        Math.max(remaining, 1),
+                    );
+                }),
+            ]);
+            if (value) {
+                return value;
+            }
+            last = `last value: ${value}`;
+        } catch (err) {
+            // The deadline race rejects an attempt that is still running; keep
+            // the more useful message from the previous attempt in that case.
+            if (!(err && err.pendingAttempt)) {
+                last = `last error: ${(err && err.message) || err}`;
+            }
+        } finally {
+            clearTimeout(timer);
+        }
+        if (Date.now() >= deadline) {
+            throw new Error(`Timed out after ${timeoutMs} ms waiting for ${description} (${last})`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
+}
+
+/**
+ * Promise wrapper around evaluate_exp with a deadline. evaluate_exp never calls
+ * back when the connection fails or Adams does not answer, so awaiting it
+ * directly can hang forever.
+ *
+ * @param {string} exp - Adams expression
+ * @param {number} [timeoutMs]
+ * @returns {Promise<any>}
+ */
+function evaluateExpression(exp, timeoutMs = 15000) {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(
+            () => reject(new Error(`No answer from Adams to query '${exp}' within ${timeoutMs} ms`)),
+            timeoutMs,
+        );
+        evaluate_exp(
+            exp,
+            () => {},
+            (data) => {
+                clearTimeout(timer);
+                resolve(data);
+            },
+        );
+    });
+}
+
+/**
+ * Write a marker line to the Adams log (via the command server) and resolve
+ * once Adams has executed it: the command server replies after running the
+ * command, and the socket is destroyed afterwards. When `logFilePath` is given,
+ * also wait until the marker shows up in that file past its pre-call length,
+ * so a later "last line of aview.log" assertion cannot read a stale line.
+ * Rejects on a connection error, an unexpected reply or `timeoutMs`.
+ *
+ * @param {string} line - Marker text
+ * @param {{logFilePath?: string|null, timeoutMs?: number}} [options]
+ * @returns {Promise<void>}
+ */
+async function logLine(line = "", { logFilePath = null, timeoutMs = 15000 } = {}) {
+    const sizeBefore = logFilePath && fs.existsSync(logFilePath) ? fs.statSync(logFilePath).size : 0;
+    await new Promise((resolve, reject) => {
+        const client = new net.Socket();
+        let settled = false;
+        const finish = (err) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            client.destroy();
+            err ? reject(err) : resolve();
+        };
+        const timer = setTimeout(
+            () => finish(new Error(`Adams did not acknowledge log marker '${line}' within ${timeoutMs} ms`)),
+            timeoutMs,
+        );
+        client.on("error", (err) =>
+            finish(new Error(`Could not send log marker '${line}': ${err.code || err.message}`)),
+        );
+        client.connect(getPort(), "localhost", () => {
+            client.once("data", (data) => {
+                const reply = data.toString();
+                finish(reply === "cmd: 0" ? null : new Error(`Unexpected reply to log marker '${line}': ${reply}`));
+            });
+            client.write(`cmd var set var=.mdi.tmpstr str=(eval(str_print('! > ${line}')))`);
+        });
+    });
+    if (logFilePath) {
+        await waitFor(
+            () => {
+                const size = fs.statSync(logFilePath).size;
+                const text = fs.readFileSync(logFilePath, "utf8");
+                // A log that shrank was restarted: read it from the top.
+                return text.slice(size < sizeBefore ? 0 : sizeBefore).includes(`> ${line}`);
+            },
+            { timeoutMs, intervalMs: 100, description: `log marker '${line}' in ${logFilePath}` },
+        );
+    }
+}
+
 exports.waitForAdamsConnection = waitForAdamsConnection;
+exports.waitFor = waitFor;
+exports.evaluateExpression = evaluateExpression;
+exports.logLine = logLine;
 exports.get_parents = get_parents;
 exports.getLatestAdamsVersions = getLatestAdamsVersions;
 exports.listTestFiles = listTestFiles;
