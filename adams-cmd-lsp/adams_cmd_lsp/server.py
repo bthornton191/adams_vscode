@@ -568,7 +568,7 @@ def _resolve_segment_at_cursor(name: str, val_start: int, character: int):
 
     # Map each segment to its absolute document column range.
     # norm_offset is the offset of norm[0] in the document.
-    norm_offset = val_start - (0 if name.startswith('.') else 0)
+    norm_offset = val_start - (0 if name.startswith('.') else 0)  # noqa: F841 (pre-existing, unused)
     # name starts at val_start; if name had a leading '.', norm == name.
     # if name did not have a leading '.', norm has one extra char at front.
     extra = 0 if name.startswith('.') else 1
