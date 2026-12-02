@@ -1,0 +1,31 @@
+   1055 /usr/lib/systemd/systemd --user
+ 206992 /usr/bin/sh /usr/bin/xvfb-run -d -f /vols/user_space/gha-work/runner1/_temp/cdm-qual-xvfb-123-b.Xauthority -s -screen 0 1920x1080x24 bash -c      echo "qual set $CDM_QUAL_SET$CDM_QUAL_VARIANT_ARG on $RUNNER_N
+ 207002 Xvfb -displayfd 1 -screen 0 1920x1080x24 -nolisten tcp
+ 207456 env/bin/python working_directory/modules/qual/run.py --sets X --variants X --threads 1 --print-aview-log --continue-on-error --no-clear-reports --dedicated-log-file --local-dedicated-log-file --use-hpc --hpc-mins
+ 207462 /bin/csh -f /home/user/adams/2023_4_1/mdi -c aview ru-s i
+ 207477 /home/user/adams/2023_4_1/python/linux64/bin/python3 /home/user/adams/2023_4_1/regsvc/run_mdi.py /home/user/adams/2023_4_1/aview/aviewcom ru-s i
+ 207478 /bin/csh -f /home/user/adams/2023_4_1/aview/aviewcom ru-s i
+ 207487 /home/user/adams/2023_4_1/aview/linux64/aview.exe
+ 207495 [sh] <defunct>
+ 719773 /usr/bin/sh /usr/bin/xvfb-run -d -f /vols/user_space/gha-work/runner3/_temp/cdm-qual-xvfb-124-a.Xauthority -s -screen 0 1920x1080x24 bash -c      echo "qual set $CDM_QUAL_SET$CDM_QUAL_VARIANT_ARG on $RUNNER_N
+ 719783 Xvfb -displayfd 1 -screen 0 1920x1080x24 -nolisten tcp
+ 720144 env/bin/python working_directory/modules/qual/run.py --sets X --variants X --threads 1 --print-aview-log --continue-on-error --no-clear-reports --dedicated-log-file --local-dedicated-log-file --use-hpc --hpc-mins
+ 720187 /bin/csh -f /home/user/adams/2023_4_1/mdi -c aview ru-s i
+ 720240 /home/user/adams/2023_4_1/python/linux64/bin/python3 /home/user/adams/2023_4_1/regsvc/run_mdi.py /home/user/adams/2023_4_1/aview/aviewcom ru-s i
+ 720257 /bin/csh -f /home/user/adams/2023_4_1/aview/aviewcom ru-s i
+ 720266 /home/user/adams/2023_4_1/aview/linux64/aview.exe
+ 720325 [sh] <defunct>
+2020610 Xvfb :97 -screen 0 1280x800x24
+2020993 /bin/csh -f /home/user/adams/2023_4_1/mdi -c aview ru-s i
+2021023 /home/user/adams/2023_4_1/python/linux64/bin/python3 /home/user/adams/2023_4_1/regsvc/run_mdi.py /home/user/adams/2023_4_1/aview/aviewcom ru-s i
+2021024 /bin/csh -f /home/user/adams/2023_4_1/aview/aviewcom ru-s i
+2021033 /home/user/adams/2023_4_1/aview/linux64/aview.exe
+2021051 [sh] <defunct>
+3662428 /usr/bin/sh /usr/bin/xvfb-run -d -f /vols/user_space/gha-work/runner2/_temp/cdm-qual-xvfb-123-a.Xauthority -s -screen 0 1920x1080x24 bash -c      echo "qual set $CDM_QUAL_SET$CDM_QUAL_VARIANT_ARG on $RUNNER_N
+3662439 Xvfb -displayfd 1 -screen 0 1920x1080x24 -nolisten tcp
+3662450 env/bin/python working_directory/modules/qual/run.py --sets X --variants X --threads 1 --print-aview-log --continue-on-error --no-clear-reports --dedicated-log-file --local-dedicated-log-file --use-hpc --hpc-mins
+3662456 /bin/csh -f /home/user/adams/2023_4_1/mdi -c aview ru-s i
+3662503 /home/user/adams/2023_4_1/python/linux64/bin/python3 /home/user/adams/2023_4_1/regsvc/run_mdi.py /home/user/adams/2023_4_1/aview/aviewcom ru-s i
+3662504 /bin/csh -f /home/user/adams/2023_4_1/aview/aviewcom ru-s i
+3662533 /home/user/adams/2023_4_1/aview/linux64/aview.exe
+3662546 [sh] <defunct>

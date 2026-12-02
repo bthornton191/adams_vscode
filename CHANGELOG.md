@@ -1,6 +1,7 @@
 # Changelog
 
 - [Changelog](#changelog)
+  - [Unreleased](#unreleased)
   - [2.5.1 (December 1st 2026)](#251-december-1st-2026)
   - [2.5.0 (December 1st 2026)](#250-december-1st-2026)
   - [2.4.1 (August 25th 2026)](#241-august-25th-2026)
@@ -100,6 +101,7 @@
 - **Fixed** typos in `package.json`: the extension description ("languages") and the `adams_to` language alias ("Adams Time Orbit").
 - **Removed** the tracked `qa_lint_results.csv` (now git-ignored) and the implemented `macro-hover-plan.md`.
 - **Fixed** `msc-adams.linter.severity` had no effect in the editor (only the CLI linter honoured it). The language server now filters published diagnostics to the configured minimum severity. The client passes `--severity` at startup and changes apply live, without a restart or reload.
+- **Fixed** *Debug Python Script in Adams* on Linux. It ran `ps -A | grep aview` and parsed the output as Windows `tasklist` CSV, so it reported "Error listing processes" when no aview was running (grep exits 1) and found nothing when one was. It now runs `ps -eo pid=,args=` and matches the basename of argv[0] against `aview` / `aview.exe` (no grep, so the grep process can't match itself, and `mdi` / `aviewcom` wrappers are skipped). The Adams version is read from the install path in argv[0] (e.g. `2023_4_1`). Windows behavior is unchanged. Process listing is now the exported, injectable `list_aview_processes(platform, exec)`.
 
 ## 2.5.1 (December 1st 2026)
 
