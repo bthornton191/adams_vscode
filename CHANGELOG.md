@@ -94,6 +94,11 @@
 - **Changed** removed the unused `asyncio_mode` pytest option and `pytest-asyncio` dev dependency (no test is async); added `pytest-cov`. Documented the dev-environment setup (Python >= 3.11 venv) in `adams-cmd-lsp/README.md`.
 - **Fixed** activation leaked registrations on deactivate or reload: the six document link providers (cmd, adm, acf, msg, log, to), the hover provider and the completion provider are now disposed with the extension context.
 - **Fixed** the `msc_adams.activate` command was registered at module load and never disposed. It is now registered with the other commands in `activate()` and disposed with the context. The activation pop-up is unchanged.
+- **Changed** the minimum supported VS Code version is now **1.82** (`engines.vscode` was `^1.65.0`). `vscode-languageclient` 9 requires 1.82 and `@vscode/extension-telemetry` 1.5 requires 1.75, so 1.65-1.81 could install the extension and then fail at activation. The Marketplace keeps serving the previous release to older clients.
+- **Changed** the VSIX no longer ships `.map` files (71 files, about 58 MB unpacked, under `@microsoft` and `@nevware21`).
+- **Changed** removed the `onCommand:*` activation events. VS Code 1.74+ generates them from `contributes.commands`. `onLanguage:*` and `onTerminalProfile` are unchanged.
+- **Fixed** typos in `package.json`: the extension description ("languages") and the `adams_to` language alias ("Adams Time Orbit").
+- **Removed** the tracked `qa_lint_results.csv` (now git-ignored) and the implemented `macro-hover-plan.md`.
 
 ## 2.5.1 (December 1st 2026)
 

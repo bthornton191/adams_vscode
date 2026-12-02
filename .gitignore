@@ -51,5 +51,9 @@ test/files/user_sub_test/*.obj
 test/files/user_sub_test/slv_c_utils.h
 **/mysolver.def
 **/mysolver.bat
+<<<<<<< HEAD
 /adams-cmd-lsp/.venv/
 /adams-cmd-lsp/.coverage
+=======
+qa_lint_results.csv
+>>>>>>> 0b5af16 (Packaging: engines.vscode ^1.82.0, drop .map from VSIX, tidy repo, fix typos)
