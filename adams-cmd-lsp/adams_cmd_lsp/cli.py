@@ -9,7 +9,7 @@ from pathlib import Path
 from .linter import lint_text
 from .schema import Schema
 from .diagnostics import Severity
-from .macros import scan_macro_files, DEFAULT_MACRO_PATTERNS
+from .macros import scan_macro_files
 
 
 def _output_text(filepath, diagnostics, file=None):

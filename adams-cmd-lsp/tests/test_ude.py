@@ -11,7 +11,6 @@ from adams_cmd_lsp.ude import (
     _extract_leaf_name,
     _split_comma_values,
     parse_ude_definitions,
-    parse_ude_file,
 )
 from adams_cmd_lsp.schema import Schema
 from adams_cmd_lsp.parser import parse

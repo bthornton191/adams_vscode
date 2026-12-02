@@ -96,13 +96,14 @@ function run_selection(output_channel, entire_file = false, reporter = null, don
  * @returns {Object}
  */
 function getAviewCommand(editor, text, entire_file, reporter = null) {
+    let cmd;
     if (editor.document.languageId == "adams_cmd") {
         // If the current file is an Adams command file, do some formatting
         text = format_adams_cmd(text, editor.document.getText(), get_sub_lib_name());
         let temp_file = temp.openSync({ suffix: ".cmd" });
         fs.writeSync(temp_file.fd, text);
         fs.closeSync(temp_file.fd);
-        var cmd = `file command read file_name = "${temp_file.path}"`;
+        cmd = `file command read file_name = "${temp_file.path}"`;
         if (entire_file && reporter) {
             reporter.sendTelemetryEvent("run_file", {
                 language: "adams_cmd",
@@ -118,7 +119,7 @@ function getAviewCommand(editor, text, entire_file, reporter = null) {
         // If the current file is a Python file
         // Get the current file name
         let file = vscode.window.activeTextEditor.document.fileName;
-        var cmd = `file python read file_name = "${file}"`;
+        cmd = `file python read file_name = "${file}"`;
         if (reporter) {
             reporter.sendTelemetryEvent("run_file", { language: "python" });
         }
@@ -127,7 +128,7 @@ function getAviewCommand(editor, text, entire_file, reporter = null) {
         let temp_file = temp.openSync({ suffix: ".py" });
         fs.writeSync(temp_file.fd, text);
         fs.closeSync(temp_file.fd);
-        var cmd = `file python read file_name = "${temp_file.path}"`;
+        cmd = `file python read file_name = "${temp_file.path}"`;
         if (reporter) {
             reporter.sendTelemetryEvent("run_selection", { language: "python" });
         }
@@ -207,7 +208,7 @@ function format_adams_cmd(selected_text, full_text, lib_name) {
     if (vscode.workspace.getConfiguration("msc-adams").get("runInAdams.substituteParams") == true) {
         // Replace all parameter references with the values from their parameter definitions
         // First, get all parameter definitions, or an empty array if there are none
-        let defs = full_text.match(/^(?:\!)[ \t]*(\$[a-zA-Z0-9_]*)(:.*$)?/gm) || [];
+        let defs = full_text.match(/^(?:!)[ \t]*(\$[a-zA-Z0-9_]*)(:.*$)?/gm) || [];
 
         // Then, get all parameter references
         let refs = selected_text.match(/\$('?)([a-zA-Z0-9_]*)\1/g) || [];

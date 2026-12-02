@@ -160,7 +160,7 @@ function generateSolverDebugShim(shimDir, handshakePath) {
  * @param {object} context         VS Code ExtensionContext
  * @param {object} output_channel  VS Code OutputChannel
  * @param {object|null} reporter   Telemetry reporter (optional)
- * @returns {function}  Command handler receiving a URI
+ * @returns {(...args: any[]) => any}  Command handler receiving a URI
  */
 function run_solver(context, output_channel, reporter) {
     if (reporter === undefined) reporter = null;
@@ -223,10 +223,10 @@ function run_solver(context, output_channel, reporter) {
  * Resolves with the parsed handshake ({pid, solver}) or rejects on timeout.
  *
  * @param {string} handshakePath  Path the shim writes
- * @param {number} timeoutMs      Max wait (default 120s — the mdi launcher chain
+ * @param {number} [timeoutMs]    Max wait (default 120s — the mdi launcher chain
  *                                is slow to cold-start)
- * @param {number} intervalMs     Poll interval (default 500ms)
- * @returns {Promise<{pid: number, solver: string}>}
+ * @param {number} [intervalMs]   Poll interval (default 500ms)
+ * @returns {Promise<{status?: string, pid?: number, solver?: string}>}
  */
 function waitForHandshake(handshakePath, timeoutMs, intervalMs) {
     if (timeoutMs === undefined) timeoutMs = 120000;
@@ -274,7 +274,7 @@ function waitForHandshake(handshakePath, timeoutMs, intervalMs) {
  * @param {object} context         VS Code ExtensionContext
  * @param {object} output_channel  VS Code OutputChannel
  * @param {object|null} reporter   Telemetry reporter (optional)
- * @returns {function}  Async command handler receiving a URI
+ * @returns {(...args: any[]) => any}  Async command handler receiving a URI
  */
 function debug_solver(context, output_channel, reporter) {
     if (reporter === undefined) reporter = null;

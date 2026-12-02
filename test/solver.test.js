@@ -188,6 +188,7 @@ suite("solver Test Suite", () => {
             const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
             const originalWarn = vscode.window.showWarningMessage;
             let warned = null;
+            // @ts-expect-error test stub replaces a vscode API with a partial mock
             vscode.window.showWarningMessage = (msg) => {
                 warned = msg;
             };
@@ -222,6 +223,7 @@ suite("solver Test Suite", () => {
             const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
             const originalWarn = vscode.window.showWarningMessage;
             let warned = null;
+            // @ts-expect-error test stub replaces a vscode API with a partial mock
             vscode.window.showWarningMessage = (msg) => {
                 warned = msg;
             };
@@ -258,15 +260,19 @@ suite("solver Test Suite", () => {
             };
             const state = { errors: [], terminalCreated: false };
 
+            // @ts-expect-error test stub replaces a vscode API with a partial mock
             vscode.workspace.getConfiguration = () => ({
                 get: (key) => opts.config[key],
             });
             // cpptools present so we get past that guard.
+            // @ts-expect-error test stub replaces a vscode API with a partial mock
             vscode.extensions.getExtension = () => ({ id: "ms-vscode.cpptools" });
+            // @ts-expect-error test stub replaces a vscode API with a partial mock
             vscode.window.showErrorMessage = (msg) => {
                 state.errors.push(msg);
                 return { then() {} };
             };
+            // @ts-expect-error test stub replaces a vscode API with a partial mock
             vscode.window.createTerminal = () => {
                 state.terminalCreated = true;
                 return { show() {}, sendText() {}, dispose() {} };

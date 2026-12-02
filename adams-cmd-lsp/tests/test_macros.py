@@ -13,7 +13,6 @@ from adams_cmd_lsp.macros import (
     MacroDefinition,
     MacroParameter,
     MacroRegistry,
-    DEFAULT_MACRO_PATTERNS,
     parse_macro_file,
     scan_macro_globs,
     scan_macro_files,

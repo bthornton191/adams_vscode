@@ -7,7 +7,6 @@ Rules are collected in ALL_RULES at the bottom of this module.
 """
 
 from .diagnostics import Diagnostic, Severity
-from .parser import Statement, _char_to_line_col
 from .macros import MacroDefinition, resolve_macro_argument_name
 
 

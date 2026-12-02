@@ -13,8 +13,8 @@ const connection_string =
  * continues without telemetry.
  *
  * @param {object} [output_channel] - Output channel for logging failures
- * @param {Function} [Reporter] - Reporter class (injectable for tests)
- * @returns {TelemetryReporter|null}
+ * @param {new (connection_string: string) => any} [Reporter] - Reporter class (injectable for tests)
+ * @returns {import("@vscode/extension-telemetry").TelemetryReporter|null}
  */
 function create_reporter(output_channel = null, Reporter = TelemetryReporter) {
     try {

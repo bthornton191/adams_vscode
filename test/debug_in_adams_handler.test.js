@@ -73,6 +73,7 @@ function makeOutput() {
  * @param {function} [opts.pick]     showQuickPick(items) => item | undefined
  * @param {Error} [opts.attachError] make startDebugging throw
  * @param {object} [opts.reporter]
+ * @param {string} [opts.warningAnswer]  action the user picks on the threading warning
  * @returns {Promise<object>} what was observed
  */
 async function run(opts) {
@@ -95,6 +96,7 @@ async function run(opts) {
     };
     const settings = { showDebuggerWarning: true, debugOptions: undefined, ...(opts.settings || {}) };
     try {
+        // @ts-expect-error  partial stub: always returns a Buffer, ignoring the overloads
         child_process.execSync = () => {
             if (opts.execError) {
                 throw opts.execError;

@@ -1,4 +1,5 @@
-# Tests that need no Adams install: the adams-cmd-lsp pytest suite, the JS unit
+# Checks that need no Adams install: the adams-cmd-lsp pytest suite, ruff, the
+# JS type check (`npm run typecheck`) and ESLint (`npm run lint`), the JS unit
 # suite (`npm run test:unit`, no Adams View) and a VSIX packaging check.
 #
 # Also called from publish.yml (`uses: ./.github/workflows/ci.yml`) so a publish
@@ -48,6 +49,43 @@ jobs:
       - name: pytest
         working-directory: adams-cmd-lsp
         run: python -m pytest -q
+
+  ruff:
+    name: ruff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Check-only (no `ruff format`); rules live in adams-cmd-lsp/pyproject.toml.
+      - run: python -m pip install ruff==0.17.1
+
+      - name: ruff check
+        working-directory: adams-cmd-lsp
+        run: ruff check .
+
+  lint:
+    name: typecheck + eslint
+    # Same OS as js-unit: the dev dependencies include native modules (pid-cwd).
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Type check (tsc, checkJs)
+        run: npm run typecheck
+
+      - name: ESLint
+        run: npm run lint
 
   js-unit:
     name: js-unit

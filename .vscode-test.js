@@ -55,6 +55,7 @@ module.exports = defineConfig([
         label: "full",
         files: listTestFiles(),
         env: { _ADAMS_LAUNCH_COMMAND: adamsLaunchCommand },
+        // @ts-expect-error mocha accepts a single path here; the typings only allow string[].
         mocha: { ...common.mocha, require: path.join(__dirname, "test", "global_fixture.cjs") },
     },
 ]);

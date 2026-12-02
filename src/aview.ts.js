@@ -41,15 +41,15 @@ function getTimeoutMs(run = false) {
 }
 
 function timeout_error(timeout_ms) {
-    const err = new Error(`No reply from Adams View within ${timeout_ms / 1000} s`);
-    err.code = "ETIMEDOUT";
-    return err;
+    return Object.assign(new Error(`No reply from Adams View within ${timeout_ms / 1000} s`), {
+        code: "ETIMEDOUT",
+    });
 }
 
 function closed_error() {
-    const err = new Error("Adams View closed the connection before it replied");
-    err.code = "ECONNRESET";
-    return err;
+    return Object.assign(new Error("Adams View closed the connection before it replied"), {
+        code: "ECONNRESET",
+    });
 }
 
 /**
@@ -89,7 +89,7 @@ function begin_exchange(timeout_ms, callback) {
  * socket: the reply is complete as soon as it matches /^cmd: -?\d+\s*$/.
  *
  * @param {string} cmd
- * @param {{timeout_ms?: number, sent?: function}} [options] `timeout_ms: 0`
+ * @param {{timeout_ms?: number, sent?: (err?: Error) => void}} [options] `timeout_ms: 0`
  *   waits indefinitely (the default for `cmd`, see `getTimeoutMs(true)`)
  * @param {function} [done]
  */
@@ -193,7 +193,7 @@ function send_query(exp, options = {}, done = () => {}) {
  * @param {string} cmd
  * @param {function} [log]
  * @param {function} [done]
- * @param {function} [sent] - called when the request has been written
+ * @param {(err?: Error) => void} [sent] - called when the request has been written
  * @param {{timeout_ms?: number}} [options]
  */
 function execute_cmd(cmd, log = () => {}, done = () => {}, sent = () => {}, options = {}) {
@@ -266,10 +266,11 @@ function parseData(response, type_, num) {
         return val;
     }
 
+    let data;
     if (parseInt(num) > 1) {
-        var data = response.split(", ").map((val) => convertType(type_, val));
+        data = response.split(", ").map((val) => convertType(type_, val));
     } else {
-        var data = convertType(type_, response);
+        data = convertType(type_, response);
     }
     return data;
 }

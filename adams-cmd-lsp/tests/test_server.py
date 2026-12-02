@@ -2466,7 +2466,6 @@ def test_main_reinitializes_macro_index(monkeypatch):
     """
     import sys
     from adams_cmd_lsp.references import MacroIndex, MacroReference
-    from adams_cmd_lsp.macros import MacroRegistry, DEFAULT_MACRO_PATTERNS
 
     # Capture originals via monkeypatch so teardown restores them automatically
     monkeypatch.setattr(srv, "_schema", srv._schema)
@@ -2910,7 +2909,6 @@ def test_find_references_include_declaration_for_object(monkeypatch):
 
 def test_document_symbol_returns_created_objects(monkeypatch):
     """document_symbol must return a SymbolInformation for each created object."""
-    from lsprotocol import types as lsp_types
     uri = "file:///model.cmd"
     text = (
         "model create model_name = my_model\n"
@@ -3580,8 +3578,8 @@ def test_find_references_dollar_var_exclude_declaration(monkeypatch):
     assert len(positions_incl) == len(set(positions_incl)), (
         f"include_declaration=True: duplicates found: {positions_incl}"
     )
-    assert 0 in lines_incl, f"include_declaration=True: definition line 0 missing"
-    assert 2 in lines_incl, f"include_declaration=True: ref on line 2 missing"
+    assert 0 in lines_incl, "include_declaration=True: definition line 0 missing"
+    assert 2 in lines_incl, "include_declaration=True: ref on line 2 missing"
 
 
 # ---------------------------------------------------------------------------
@@ -3883,7 +3881,6 @@ def test_goto_definition_dollar_var_in_variable_create(monkeypatch):
     srv._macro_index = srv.MacroIndex()
     srv._doc_cache.pop(uri, None)
 
-    line3 = text.splitlines()[3]
     # Cursor on '$model.arm1_len' in the eval on line 4
     line4 = text.splitlines()[4]
     col = line4.index("$model.arm1_len")

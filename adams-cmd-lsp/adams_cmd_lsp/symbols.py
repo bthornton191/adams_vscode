@@ -1,7 +1,7 @@
 """Single-file symbol table for semantic analysis of Adams CMD files."""
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import List
 
 # Matches the first string literal inside an Adams (eval(...)) expression.

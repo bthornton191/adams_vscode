@@ -20,10 +20,12 @@ const WASM_FILE = path.join(path.dirname(require.resolve("vscode-oniguruma")), "
  */
 async function loadGrammar() {
     const wasmBin = fs.readFileSync(WASM_FILE).buffer;
+    // @ts-expect-error readFileSync().buffer is ArrayBufferLike; loadWASM wants ArrayBuffer (a Buffer slice works at runtime)
     await loadWASM(wasmBin);
 
     const registry = new Registry({
         onigLib: Promise.resolve({ createOnigScanner, createOnigString }),
+        // @ts-expect-error loadGrammar is declared async-only in the typings; the sync return works with vscode-textmate
         loadGrammar: (scopeName) => {
             if (scopeName === "source.adams_cmd") {
                 const raw = fs.readFileSync(GRAMMAR_FILE, "utf-8");

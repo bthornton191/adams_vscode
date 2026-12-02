@@ -3,6 +3,13 @@
         "module": "commonjs",
         "target": "es2020",
         "jsx": "preserve",
-        "strictFunctionTypes": true
-    }
+        "strictFunctionTypes": true,
+        "allowJs": true,
+        "checkJs": true,
+        "noEmit": true,
+        "skipLibCheck": true,
+        "types": ["node", "mocha", "vscode"]
+    },
+    "include": ["src/**/*.js", "test/**/*.js", "test/**/*.cjs", "scripts/*.js", ".vscode-test.js"],
+    "exclude": ["node_modules", "bundled", "resources", "test/working_directory", ".vscode-test", ".worktrees"]
 }

@@ -84,6 +84,7 @@ function debug_in_adams(output_channel, reporter = null, done = () => {}) {
     return async () => {
         const vscode = require("vscode");
         // Search running processes for aview.exe. If there are multiple, ask the user to select one and store the process id in a variable.
+        /** @type {number|string} 0 until a process is chosen; the pid is a string once chosen. */
         let aview_pid = 0;
         let aview_pids = [];
         let aview_ptitles = [];

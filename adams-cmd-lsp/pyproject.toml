@@ -18,3 +18,13 @@ adams-cmd-lsp = "adams_cmd_lsp.server:main"
 
 [tool.setuptools.package-data]
 adams_cmd_lsp = ["data/*.json"]
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["adams_cmd_lsp/data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+# E501: long lines exist in server.py/tests and are not mass-reformatted.
+# E741: single-letter names (l, O, I) are used throughout the parser/rules.
+ignore = ["E501", "E741"]

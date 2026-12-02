@@ -2,6 +2,7 @@ const net = require("net");
 const path = require("path");
 const fs = require("fs");
 const { spawn, exec } = require("child_process");
+// eslint-disable-next-line no-unused-vars -- pre-existing unused import
 const { getPort, evaluate_exp, execute_cmd } = require("../src/aview.ts.js");
 const cwd = path.join(__dirname, "working_directory");
 const pidCwd = require("pid-cwd");
@@ -18,8 +19,8 @@ async function mochaGlobalSetup() {
         );
     }
     console.log("Start all tests.");
-    await new Promise((resolve, reject) => {
-        launchAdamsIfNotRunning(resolve);
+    await new Promise((resolve) => {
+        launchAdamsIfNotRunning(() => resolve());
     });
     console.log("Global setup complete.");
 }
@@ -37,6 +38,7 @@ async function mochaGlobalTeardown() {
  * @param {String} proc_name - The name of the process to kill
  * @param {Function} done - Callback function to be called when all processes have been killed
  */
+// eslint-disable-next-line no-unused-vars -- pre-existing unused helper (kills by image name; do not call)
 function killAllProcsOfName(proc_name, done = () => {}) {
     exec("tasklist", (err, stdout, stderr) => {
         let lines = stdout.split("\n");
@@ -57,11 +59,11 @@ function killAllProcsOfName(proc_name, done = () => {}) {
 
 /**
  * Kill a process by its PID
- * @param {int} pid - The PID of the process to kill
+ * @param {number|string} pid - The PID of the process to kill
  */
 function killProcByPid(pid) {
     try {
-        process.kill(pid, "SIGTERM");
+        process.kill(Number(pid), "SIGTERM");
         console.log("Killed process with PID: " + pid);
     } catch (err) {
         console.log("Failed to kill process with PID: " + pid);
@@ -79,8 +81,7 @@ function launchAdamsIfNotRunning(done = () => {}) {
 
 /**
  * Check if the command server is running
- * @param {Function} done - Callback function that takes a boolean as an argument
- * @returns {Boolean} - True if the command server is running, false otherwise
+ * @param {(running: boolean) => void} done - Callback function that takes a boolean as an argument
  */
 function checkIfCommandServerRunning(done = (running) => {}) {
     const client = new net.Socket();
@@ -94,9 +95,9 @@ function checkIfCommandServerRunning(done = (running) => {}) {
 
 /**
  * Get the current working directory of the command server
- * @param {Function} done - Callback function that takes the current working directory as an argument
- * @returns {String} - The current working directory of the command server
+ * @param {(cwd: string|null, err?: Error) => void} done - Callback function that takes the current working directory as an argument
  */
+// eslint-disable-next-line no-unused-vars -- pre-existing unused helper
 function getCwdOfRunningCommandServer(done = (cwd, err) => {}) {
     evaluate_exp(
         "getcwd()",
@@ -199,7 +200,7 @@ function pollForAdamsViewStart(attempts, done, maxAttempts = 60, interval = 500,
 
 /**
  * Kill Adams View if it is running in the current working directory
- * @param {str} dir - The directory to check
+ * @param {string|null} dir - The directory to check
  * @param {Function} done - Callback function to be called when Adams View is killed
  */
 function killAdamsIfRunningInDir(dir, done = () => {}) {
@@ -209,10 +210,11 @@ function killAdamsIfRunningInDir(dir, done = () => {}) {
             killProcByPid(pid);
         }
 
+        let logFile;
         if (dir === null) {
-            var logFile = log_file;
+            logFile = log_file;
         } else {
-            var logFile = path.join(dir, "aview.log");
+            logFile = path.join(dir, "aview.log");
         }
 
         // Delete the log file if it exists

@@ -1,10 +1,14 @@
 const assert = require("assert");
-const path = require("path");
 const fs = require("fs");
 const vscode = require("vscode");
-const { link_provider } = require("../src/link_provider.ts.js");
+const { link_provider: make_provider } = require("../src/link_provider.ts.js");
+
+// The tests call provideDocumentLinks synchronously with partial mock documents.
+/** @type {(...args: Parameters<typeof make_provider>) => any} */
+const link_provider = (...args) => make_provider(...args);
 
 // Build a minimal mock document around a string of text
+/** @returns {any} */
 function makeDocument(text) {
     return {
         getText: () => text,
