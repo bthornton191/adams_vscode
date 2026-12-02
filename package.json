@@ -369,9 +369,9 @@
                     "msc-adams.aviewRunTimeoutSeconds": {
                         "type": "number",
                         "title": "Timeout for running a command or script in Adams View (seconds)",
-                        "description": "How long Run Selection / Run File wait for Adams View to finish running the command. Adams View only answers after the command has finished, so this must be longer than your longest script.",
-                        "default": 120,
-                        "exclusiveMinimum": 0
+                        "description": "0 (default) waits indefinitely: Adams View only answers after the command finishes, so any limit also caps how long a script may run. Set a positive value to give up after that many seconds.",
+                        "default": 0,
+                        "minimum": 0
                     },
                     "msc-adams.linter.enabled": {
                         "type": "boolean",
