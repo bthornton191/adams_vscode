@@ -211,8 +211,8 @@ suite("debug_in_adams handler", () => {
             await run({ procs: [["111", titleFor("2023.4.1")]], reporter });
             const events = reporter.calls.telemetry.map((a) => [a[0], a[1]]);
             assert.deepStrictEqual(events, [
-                ["aview_debugger_attaching", { aview_version: "2023" }],
-                ["aview_debugger_attached", { aview_version: "2023" }],
+                ["aview_debugger_attaching", { aview_version: "2023", outcome: "ok", schema: "2" }],
+                ["aview_debugger_attached", { aview_version: "2023", outcome: "ok", schema: "2" }],
             ]);
         });
         test("no version: telemetry reports \"0\"", async () => {
@@ -345,6 +345,9 @@ suite("debug_in_adams handler", () => {
             assert.deepStrictEqual(reporter.calls.errors[0][1], {
                 error_message: "no debugpy",
                 aview_version: "2023",
+                outcome: "fail",
+                error_category: "attach_failed",
+                schema: "2",
             });
             assert.ok(!seen.info.some((m) => m.startsWith(ATTACHED_MESSAGE)));
             assert.strictEqual(seen.done, 0);

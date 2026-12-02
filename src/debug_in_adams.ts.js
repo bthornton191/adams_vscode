@@ -1,4 +1,5 @@
 const child_process = require("child_process");
+const { start_timer, send_event } = require("./telemetry_events.ts.js");
 
 /**
  * Parse the output of `tasklist /fi "imagename eq aview.exe" /fo csv /nh /v` (Windows).
@@ -83,6 +84,7 @@ function parse_aview_version(title, platform) {
 function debug_in_adams(output_channel, reporter = null, done = () => {}) {
     return async () => {
         const vscode = require("vscode");
+        const timer = start_timer();
         // Search running processes for aview.exe. If there are multiple, ask the user to select one and store the process id in a variable.
         /** @type {number|string} 0 until a process is chosen; the pid is a string once chosen. */
         let aview_pid = 0;
@@ -99,12 +101,10 @@ function debug_in_adams(output_channel, reporter = null, done = () => {}) {
             output_channel.appendLine(
                 `[${new Date().toLocaleTimeString()}]: Error listing processes: ${err.message}`,
             );
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("aview_process_list_failed", {
-                    error_message: err.message,
-                    platform: process.platform,
-                });
-            }
+            timer.fail(reporter, "aview_process_list_failed", "process_list_failed", {
+                error_message: err.message,
+                platform: process.platform,
+            });
             return;
         }
         for (const aview_process of processes) {
@@ -122,9 +122,13 @@ function debug_in_adams(output_channel, reporter = null, done = () => {}) {
             output_channel.appendLine(
                 `[${new Date().toLocaleTimeString()}]: No aview Processes Found!`,
             );
-            if (reporter) {
-                reporter.sendTelemetryEvent("aview_no_processes_found");
-            }
+            // Stays a usage event (it was one before); not an exception.
+            send_event(
+                reporter,
+                "aview_no_processes_found",
+                { outcome: "fail", error_category: "no_aview_process" },
+                { duration_ms: timer.elapsed_ms() },
+            );
             return;
         }
 
@@ -183,11 +187,12 @@ function debug_in_adams(output_channel, reporter = null, done = () => {}) {
         output_channel.appendLine(
             `[${new Date().toLocaleTimeString()}]: Attaching Python Debugger to aview.exe Process: ${aview_ptitle} (${aview_pid})`,
         );
-        if (reporter) {
-            reporter.sendTelemetryEvent("aview_debugger_attaching", {
-                aview_version: String(aview_version),
-            });
-        }
+        send_event(
+            reporter,
+            "aview_debugger_attaching",
+            { aview_version: String(aview_version), outcome: "ok" },
+            { duration_ms: timer.elapsed_ms() },
+        );
 
         // Attach python debugger to selected process
         try {
@@ -208,12 +213,10 @@ function debug_in_adams(output_channel, reporter = null, done = () => {}) {
             output_channel.appendLine(
                 `[${new Date().toLocaleTimeString()}]: Failed to attach debugger: ${err.message}`,
             );
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("debugger_attach_failed", {
-                    error_message: err.message,
-                    aview_version: String(aview_version),
-                });
-            }
+            timer.fail(reporter, "debugger_attach_failed", "attach_failed", {
+                error_message: err.message,
+                aview_version: String(aview_version),
+            });
             return;
         }
 
@@ -221,11 +224,9 @@ function debug_in_adams(output_channel, reporter = null, done = () => {}) {
             "The debugger has been attached. Set a breakpoint, then run the python script in Adams",
         );
 
-        if (reporter) {
-            reporter.sendTelemetryEvent("aview_debugger_attached", {
-                aview_version: String(aview_version),
-            });
-        }
+        timer.ok(reporter, "aview_debugger_attached", {
+            aview_version: String(aview_version),
+        });
 
         done();
     };

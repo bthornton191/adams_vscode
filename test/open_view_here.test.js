@@ -92,6 +92,9 @@ suite("open_view_here", () => {
         assert.strictEqual(reporter.calls.errors.length, 1);
         assert.strictEqual(reporter.calls.errors[0][0], "open_view_here");
         assert.strictEqual(reporter.calls.errors[0][1].error_type, "config_missing");
+        assert.strictEqual(reporter.calls.errors[0][1].outcome, "fail");
+        assert.strictEqual(reporter.calls.errors[0][1].error_category, "config_missing");
+        assert.strictEqual(typeof reporter.calls.errors[0][2].duration_ms, "number");
         done();
     });
 
@@ -152,6 +155,9 @@ suite("open_view_here", () => {
 
         assert.strictEqual(reporter.calls.telemetry.length, 1);
         assert.strictEqual(reporter.calls.telemetry[0][0], "open_view_here");
+        assert.strictEqual(reporter.calls.telemetry[0][1].outcome, "ok");
+        assert.strictEqual(reporter.calls.telemetry[0][1].schema, "2");
+        assert.strictEqual(typeof reporter.calls.telemetry[0][2].duration_ms, "number");
         done();
     });
 
@@ -164,6 +170,9 @@ suite("open_view_here", () => {
         assert.strictEqual(reporter.calls.errors.length, 1);
         assert.strictEqual(reporter.calls.errors[0][0], "open_view_here");
         assert.strictEqual(reporter.calls.errors[0][1].error_type, "terminal_error");
+        assert.strictEqual(reporter.calls.errors[0][1].outcome, "fail");
+        assert.strictEqual(reporter.calls.errors[0][1].error_category, "terminal_error");
+        assert.strictEqual(reporter.calls.telemetry.length, 0, "no success event after a failure");
         done();
     });
 

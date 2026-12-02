@@ -344,5 +344,13 @@ highlighting for the rest of the file.
 
 </details>
 
+# Telemetry
+
+The extension sends anonymous usage and error events to help prioritise work. No file paths, file
+contents, command text, user names or machine names are sent. Reporting follows VS Code's
+`telemetry.telemetryLevel` setting; set it to `off` to disable it. See
+[docs/telemetry.md](https://github.com/bthornton191/adams_vscode/blob/HEAD/docs/telemetry.md) for
+every event, what it contains and when it fires.
+
 # Support
 Submit issues to https://github.com/bthornton191/adams_vscode/issues
