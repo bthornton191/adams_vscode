@@ -30,6 +30,7 @@ skills-lock.json
 adams-cmd-lsp/**
 .pytest_cache/**
 tsconfig.json
+eslint.config.js
 
 conference_snapshot.md
 skills-lock.json
