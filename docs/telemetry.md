@@ -231,20 +231,83 @@ them with per-session aggregates.
 
 ## CMD linter (language server)
 
-Converted to the helper, properties unchanged (card "Telemetry 1/6" owns their
-new properties).
+Source: `src/cmd_lsp_client.ts.js`, helpers in `src/cmd_lsp_diagnostics.ts.js`. Every event also carries `schema: "2"` (see Conventions).
 
-### `lsp_disabled`
-`msc-adams.linter.enabled` is false at start. No properties besides `schema`.
+### Probe properties
 
-### `lsp_python_path_resolved`
-* `source` (`explicit` | `python_extension` | `default`).
+The extension runs `<interpreter> -c "import sys,platform;print(...)"` (5 s
+timeout, in parallel with the client start; it never delays the start) and
+attaches the result to `lsp_started`, `lsp_start_failed` and `lsp_server_crashed`.
+The interpreter path itself is never sent.
+
+| Property | Values |
+|---|---|
+| `python_version` | `3.10.4`, or `none` when the probe failed |
+| `python_probe_result` | `ok`, `not_found` (ENOENT), `store_alias` (resolves under `WindowsApps`, or exit 9009), `nonzero_exit`, `timeout`, `error` |
+| `python_meets_min` | `true` / `false` against Python 3.11 (bundled pygls 3.0 needs it); `unknown` when no version was read |
+| `python_implementation` | `CPython`, `PyPy`, ... or `none` |
+| `path_kind` | `bare_name` (e.g. `python`), `absolute`, `venv` (a `pyvenv.cfg` beside/above the interpreter), `conda` (a `conda-meta` folder) |
+
+`python_path_source` (`explicit` / `python_extension` / `default`) is also sent.
+Caveat: `python.defaultInterpreterPath` defaults to the string `python`, so
+`python_extension` usually means bare `python` from PATH. Use `path_kind` to tell.
 
 ### `lsp_started`
-Language client started. No properties besides `schema`.
 
-### `lsp_start_failed` (error)
-* `error_message`, `python_path_source`.
+Sent when `client.start()` resolved and the client state is Running.
 
-### `lsp_restarted`
-* `reason` (`config_change`).
+- Properties: `python_path_source` + the probe properties.
+- Measurements: `ms_to_start`.
+
+### `lsp_start_failed` (error event)
+
+Sent when `client.start()` rejects, or resolves while the client is not
+Running (vscode-languageclient 9.x does this when the server dies during
+`initialize`).
+
+- Properties: `error_message` (sanitised: paths replaced by `<path>`, 200 chars,
+  never the literal `undefined`), `error_category`, `python_path_source`,
+  `server_exit_code` (only if the library logged one), + the probe properties.
+- Measurements: `ms_to_failure`.
+
+`error_category` is one of:
+
+| Value | Meaning |
+|---|---|
+| `spawn_enoent` | interpreter not found (`spawn ... ENOENT`) |
+| `spawn_einval` | `spawn EINVAL` |
+| `spawn_other` | any other spawn failure (`spawn UNKNOWN`, "Launching server using command ... failed") |
+| `python_too_old` | probe says Python < 3.11 (wins over `import_error` / `server_exit`) |
+| `import_error` | the server's stderr had `ModuleNotFoundError` / `ImportError` |
+| `server_exit` | the server process exited with a code |
+| `epipe` | `write EPIPE` |
+| `stream_destroyed` | "Cannot call write after a stream was destroyed" |
+| `connection_disposed` | "Pending response rejected since connection got disposed" |
+| `unknown` | none of the above |
+
+The server's stderr is captured locally (first 8 KB, through a wrapper around
+the client's output channel) only to pick a category. It is never sent.
+
+### `lsp_server_crashed` (error event, new)
+
+The server was Running and then stopped without the extension stopping it
+(hypothesis (c) in the 2.3.1 review). Properties: `error_category`,
+`python_path_source`, `server_exit_code` (if known) + the probe properties.
+
+### Other LSP events (unchanged)
+
+`lsp_python_path_resolved` (`source`), `lsp_restarted` (`reason`), `lsp_disabled`.
+
+## User-facing behaviour tied to the probe
+
+If the probe says Python is missing, the Microsoft Store alias, or older than
+3.11, the extension writes one explanatory line to the MSC Adams output channel
+and shows at most one warning notification per session with a
+"Set linter.pythonPath" button that opens that setting.
+
+## `unhandlederror`
+
+This event comes from VS Code's extension host reporting an unhandled promise
+rejection, not from our code. Before this change every failed LSP start produced
+several (9,051 in 90 days). See the CHANGELOG for the vscode-languageclient
+9.0.1 behaviour that caused them and how the client is now hardened.
