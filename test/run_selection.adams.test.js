@@ -552,37 +552,49 @@ suite("aviewPortNumber configuration Test Suite", () => {
     });
 
     suiteTeardown(async () => {
-        // Delete the vscode library if it exists
-        await new Promise((resolve) =>
-            evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
-                if (result == 1) {
-                    await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
-                }
-                resolve();
-            }),
-        );
+        // Runs after a failed or timed-out suiteSetup too. The setting is restored in
+        // `finally` so that a hang or throw in the cleanup steps cannot leave 5003 in
+        // test/.vscode/settings.json (gitignored: every later run in this checkout
+        // would then connect to 5003). A mocha hook timeout abandons this function, so
+        // each step that talks to Adams is bounded; global_fixture.cjs also removes a
+        // stale value at the start of the next run.
+        try {
+            // Delete the vscode library if it exists (in the alternate-port Adams: the
+            // setting is still the alternate port here)
+            await withTimeout(
+                new Promise((resolve) =>
+                    evaluate_exp(`db_exists("${get_sub_lib_name()}")`, console.log, async (result) => {
+                        if (result == 1) {
+                            await new Promise((resolve) => deleteLibrary(get_sub_lib_name(), resolve));
+                        }
+                        resolve();
+                    }),
+                ),
+                30000,
+            ).catch((e) => console.log(`Library cleanup skipped: ${e.message}`));
 
-        // Kill the alternate port Adams View
-        await new Promise((resolve) => killAdamsIfRunningInDir(tempTestDir, resolve));
+            // Kill the alternate port Adams View
+            await new Promise((resolve) => killAdamsIfRunningInDir(tempTestDir, resolve));
 
-        // Clean up temporary directory (retry to handle locked log files)
-        for (let i = 0; i < 5; i++) {
-            try {
-                if (fs.existsSync(tempTestDir)) {
-                    fs.rmSync(tempTestDir, { recursive: true, force: true });
-                }
-                break;
-            } catch (e) {
-                if (i < 4) {
-                    await new Promise((r) => setTimeout(r, 1000));
+            // Clean up temporary directory (retry to handle locked log files)
+            for (let i = 0; i < 5; i++) {
+                try {
+                    if (fs.existsSync(tempTestDir)) {
+                        fs.rmSync(tempTestDir, { recursive: true, force: true });
+                    }
+                    break;
+                } catch (e) {
+                    if (i < 4) {
+                        await new Promise((r) => setTimeout(r, 1000));
+                    }
                 }
             }
+        } finally {
+            // Reset the configuration back to default (undefined removes the key)
+            await vscode.workspace
+                .getConfiguration("msc-adams")
+                .update("aviewPortNumber", undefined, vscode.ConfigurationTarget.Workspace);
         }
-
-        // Reset the configuration back to default
-        await vscode.workspace
-            .getConfiguration("msc-adams")
-            .update("aviewPortNumber", 5002, vscode.ConfigurationTarget.Workspace);
     });
 
     test("should connect to alternate port and print correct ADAMS_LISTENER_PORT", (done) => {
@@ -598,6 +610,21 @@ suite("aviewPortNumber configuration Test Suite", () => {
         assert.strictEqual(currentPort, alternatePort);
     });
 });
+
+/**
+ * Reject if `promise` has not settled after `ms`.
+ * @param {Promise<any>} promise
+ * @param {number} ms
+ */
+function withTimeout(promise, ms) {
+    let timer;
+    return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
+        }),
+    ]).finally(() => clearTimeout(timer));
+}
 
 /**
  * @param {string} lib_name

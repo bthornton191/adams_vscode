@@ -35,6 +35,8 @@
 - [Known Issues](#known-issues)
   - [Attaching the Debugger to Adams View does not work in version 2023](#attaching-the-debugger-to-adams-view-does-not-work-in-version-2023)
   - [Equal Sign In A String On A Continuation Line](#equal-sign-in-a-string-on-a-continuation-line)
+- [Contributing](#contributing)
+  - [Running the Adams suite](#running-the-adams-suite)
 - [Support](#support)
 
 # Features
@@ -351,6 +353,22 @@ contents, command text, user names or machine names are sent. Reporting follows 
 `telemetry.telemetryLevel` setting; set it to `off` to disable it. See
 [docs/telemetry.md](https://github.com/bthornton191/adams_vscode/blob/HEAD/docs/telemetry.md) for
 every event, what it contains and when it fires.
+
+# Contributing
+
+## Running the Adams suite
+
+`npm run test:unit` needs no Adams install. `npm test` runs every suite in a real VS Code extension host and first launches Adams View in `test/working_directory` (set `ADAMS_TEST_LAUNCH_COMMAND` to an `mdi.bat`, or `ADAMS_LAUNCH_COMMAND`).
+
+**Only one checkout can run the Adams suite at a time.** Adams View's command server listens on port 5002 (one suite also uses 5003), and only one Adams can own a port. If another checkout (or your own Adams View) already holds 5002, the run stops during setup, within seconds, with:
+
+```
+Port 5002 is held by an Adams View running in <other cwd>; stop it or wait for that run to finish, then re-run.
+```
+
+The fixture never kills an Adams View outside its own `test/working_directory`. Wait for the other run to finish or close that Adams View yourself, then re-run. The same error appears if, after launching, the server on the port turns out not to be the Adams that was just started.
+
+If a run was interrupted while the `aviewPortNumber` suite was active, a stale `msc-adams.aviewPortNumber` may be left in `test/.vscode/settings.json` (gitignored). The next run removes it at setup and logs that it did.
 
 # Support
 Submit issues to https://github.com/bthornton191/adams_vscode/issues
