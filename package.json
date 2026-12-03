@@ -14,7 +14,7 @@
     },
     "qna": "marketplace",
     "engines": {
-        "vscode": "^1.82.0"
+        "vscode": "^1.91.0"
     },
     "categories": [
         "Programming Languages"
@@ -744,7 +744,7 @@
         "@eslint/js": "^9.39.5",
         "@types/mocha": "^10.0.10",
         "@types/node": "^17.0.2",
-        "@types/vscode": "^1.82.0",
+        "@types/vscode": "~1.91.0",
         "@vscode/test-cli": "^0.0.14",
         "@vscode/test-electron": "^2.3.9",
         "@vscode/vsce": "^3.9.2",
@@ -768,7 +768,7 @@
     "dependencies": {
         "@vscode/extension-telemetry": "^1.5.2",
         "temp": "^0.9.4",
-        "vscode-languageclient": "^9.0.1"
+        "vscode-languageclient": "^12.0.0"
     },
     "scripts": {
         "vscode:prepublish": "npm ci && npm run bundle-lsp",

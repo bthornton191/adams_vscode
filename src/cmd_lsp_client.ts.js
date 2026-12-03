@@ -16,6 +16,9 @@ const MACRO_RESTART_KEYS = [
     "msc-adams.linter.pythonPath",
 ];
 
+/** Name of the output channel that receives the language server's log. */
+const LSP_CHANNEL_NAME = "Adams CMD Language Server";
+
 const {
     get_python_environments_api,
     resolve_python,
@@ -39,6 +42,8 @@ const {
  * @param {(path: string, done: Function) => void} [deps.probe_python] interpreter probe
  * @param {(message: string) => void} [deps.notify] replaces the warning pop-up
  * @param {number} [deps.exit_grace_ms] wait for the library to log the server exit code
+ * @param {() => object} [deps.create_log_channel] creates the LogOutputChannel the
+ *        client logs to (default: `vscode.window.createOutputChannel(name, { log: true })`)
  * @returns {{ start: Function, stop: Function }}
  */
 function cmd_lsp_client(output_channel, reporter, deps) {
@@ -55,6 +60,12 @@ function cmd_lsp_client(output_channel, reporter, deps) {
     // How long to wait for the library to log the server's exit code after a
     // failed start (the 'exit' event can arrive just after start() rejects).
     const exit_grace_ms = injected.exit_grace_ms !== undefined ? injected.exit_grace_ms : 300;
+    // vscode-languageclient 12 logs through a LogOutputChannel (error/warn/info/...).
+    const create_log_channel =
+        injected.create_log_channel ||
+        function () {
+            return vscode.window.createOutputChannel(LSP_CHANNEL_NAME, { log: true });
+        };
 
     let client = null;
     /** @type {string|null} Interpreter the current client was launched with. */
@@ -72,6 +83,8 @@ function cmd_lsp_client(output_channel, reporter, deps) {
     let restart_generation = 0;
     /** @type {boolean} At most one "set linter.pythonPath" notification per session. */
     let python_notified = false;
+    /** @type {import("vscode").LogOutputChannel|null} Shared by every client this factory creates. */
+    let lsp_log_channel = null;
     /** Clients we stopped on purpose (so a later Stopped state is not a crash). */
     const stopping_by_us = new Set();
 
@@ -237,7 +250,12 @@ function cmd_lsp_client(output_channel, reporter, deps) {
                 probe_waiters.push(cb);
             }
         }
-        const capture = diag.make_capturing_channel(output_channel);
+        if (!lsp_log_channel) {
+            lsp_log_channel = create_log_channel();
+            // Outlives any one client (restarts reuse it); VS Code disposes it on deactivation.
+            context.subscriptions.push(lsp_log_channel);
+        }
+        const capture = diag.make_capturing_channel(lsp_log_channel);
         let server_started = false;
 
         // Launch the bundled wrapper script — no user pip-install required.
@@ -296,8 +314,8 @@ function cmd_lsp_client(output_channel, reporter, deps) {
 
         const client_options = {
             documentSelector: [{ scheme: "file", language: "adams_cmd" }],
-            // Wrapper keeps the real channel output and lets us classify the
-            // server's stderr locally (it is never sent as telemetry).
+            // Wrapper keeps the real LogOutputChannel output and lets us classify
+            // the server's stderr locally (it is never sent as telemetry).
             outputChannel: capture,
             // Don't let the library restart a server that died during startup
             // (see make_error_handler).
@@ -323,7 +341,6 @@ function cmd_lsp_client(output_channel, reporter, deps) {
         );
 
         const this_client = client;
-        diag.harden_client(this_client);
 
         function on_start_failed(err) {
             const ms_to_failure = Date.now() - started_at;
@@ -357,9 +374,9 @@ function cmd_lsp_client(output_channel, reporter, deps) {
 
         this_client.start().then(
             function () {
-                // vscode-languageclient 9.x resolves start() (with undefined) when the
-                // connection closes during initialize and the error handler answers
-                // DoNotRestart, so a resolved promise is not proof of a running server.
+                // start() can resolve (with undefined) when the connection closes
+                // during initialize and the error handler answers DoNotRestart, so a
+                // resolved promise is not proof of a running server.
                 if (!diag.is_running(this_client, lc_module.State)) {
                     on_start_failed(
                         new Error(`Server stopped during startup (client state ${this_client.state})`),
@@ -513,3 +530,4 @@ function cmd_lsp_client(output_channel, reporter, deps) {
 
 exports.cmd_lsp_client = cmd_lsp_client;
 exports.MACRO_RESTART_KEYS = MACRO_RESTART_KEYS;
+exports.LSP_CHANNEL_NAME = LSP_CHANNEL_NAME;

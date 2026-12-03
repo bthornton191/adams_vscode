@@ -925,6 +925,55 @@ suite("cmd_lsp_client telemetry", () => {
         lsp.stop();
     });
 
+    test("client gets a LogOutputChannel owned by context.subscriptions", () => {
+        const created = [];
+        const log_calls = [];
+        const log_channel = {
+            name: "fake-log",
+            logLevel: 3,
+            onDidChangeLogLevel: () => ({ dispose() {} }),
+            error: (m) => log_calls.push(["error", m]),
+            dispose() {},
+        };
+        const lsp = cmd_lsp_client(makeMockOutputChannel(), null, {
+            probe_python: () => {},
+            exit_grace_ms: 0,
+            get_python_api: () => undefined,
+            create_log_channel: () => {
+                created.push(log_channel);
+                return log_channel;
+            },
+        });
+        const subscriptions = [];
+        lsp.start(makeMockContext(subscriptions));
+        assert.strictEqual(created.length, 1);
+        assert.ok(subscriptions.includes(log_channel), "channel is disposed with the extension");
+        const channel = lc.instances[0].client_options.outputChannel;
+        assert.strictEqual(typeof channel.error, "function");
+        assert.strictEqual(typeof channel.onDidChangeLogLevel, "function");
+        assert.strictEqual(channel.logLevel, 3);
+        channel.error("Server process exited with code 7.");
+        assert.deepStrictEqual(log_calls, [["error", "Server process exited with code 7."]]);
+        lsp.stop();
+    });
+
+    test("no client internals are patched (no start-promise or stop wrappers)", () => {
+        const lsp_module = require("../src/cmd_lsp_diagnostics.ts.js");
+        assert.strictEqual(lsp_module.harden_client, undefined);
+        assert.strictEqual(lsp_module.guard_client_stop, undefined);
+        assert.strictEqual(lsp_module.guard_client_start_promise, undefined);
+        const reporter = makeRecordingReporter();
+        const { lsp } = make(reporter, PROBE_OK_312);
+        lsp.start(makeMockContext());
+        const instance = lc.instances[0];
+        assert.ok(
+            Object.prototype.hasOwnProperty.call(instance, "stop") === false,
+            "stop() must be the library's own, not a per-instance wrapper",
+        );
+        assert.ok(Object.prototype.hasOwnProperty.call(instance, "createOnStartPromise") === false);
+        lsp.stop();
+    });
+
     test("lsp_start_failed: stderr + exit code captured via the client's outputChannel, never sent raw", async () => {
         const reporter = makeRecordingReporter();
         const { lsp } = make(reporter, PROBE_OK_312);
