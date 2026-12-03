@@ -364,7 +364,7 @@ suite("cmd_lsp_diagnostics: probe_python", () => {
     });
 });
 
-suite("cmd_lsp_diagnostics: capturing channel / stop guard", () => {
+suite("cmd_lsp_diagnostics: capturing channel", () => {
     test("forwards to the inner channel and captures text + exit code", () => {
         const lines = [];
         const inner = {
@@ -398,36 +398,71 @@ suite("cmd_lsp_diagnostics: capturing channel / stop guard", () => {
         assert.strictEqual(diag.extract_exit_code(undefined), null);
     });
 
-    test("guard_client_stop swallows a rejected stop() nobody awaits", (done) => {
-        const unhandled = [];
-        const on_unhandled = (reason) => unhandled.push(reason);
-        process.on("unhandledRejection", on_unhandled);
-        const client = {
-            stop() {
-                return Promise.reject(
-                    new Error(
-                        "Client is not running and can't be stopped. It's current state is: startFailed",
-                    ),
-                );
-            },
+    test("LogOutputChannel methods are forwarded and error/warn/info are captured", () => {
+        const calls = [];
+        const listeners = [];
+        const inner = { name: "Adams CMD Language Server", logLevel: 2 };
+        for (const m of ["error", "warn", "info", "debug", "trace", "append", "appendLine", "replace", "clear", "show", "hide"]) {
+            inner[m] = (...args) => calls.push([m, ...args]);
+        }
+        inner.onDidChangeLogLevel = (l) => {
+            listeners.push(l);
+            return { dispose() {} };
         };
-        diag.guard_client_stop(client);
-        void client.stop(); // exactly what vscode-languageclient's doInitialize does
-        setTimeout(() => {
-            process.removeListener("unhandledRejection", on_unhandled);
-            try {
-                assert.deepStrictEqual(unhandled, []);
-                done();
-            } catch (e) {
-                done(e);
-            }
-        }, 20);
+        let seen_code = null;
+        const ch = diag.make_capturing_channel(inner, (c) => (seen_code = c));
+        ch.error("ModuleNotFoundError: No module named 'pygls'");
+        ch.error("Server process exited with code 1.");
+        ch.warn("careful");
+        ch.info("hello");
+        ch.debug("dbg-noise");
+        ch.trace("trace-noise");
+        ch.replace("r");
+        ch.clear();
+        ch.hide();
+        assert.deepStrictEqual(
+            calls.map((c) => c[0]),
+            ["error", "error", "warn", "info", "debug", "trace", "replace", "clear", "hide"],
+        );
+        assert.strictEqual(ch.name, "Adams CMD Language Server");
+        assert.strictEqual(ch.logLevel, 2);
+        ch.onDidChangeLogLevel(() => {});
+        assert.strictEqual(listeners.length, 1);
+        const text = ch.get_text();
+        assert.ok(text.includes("pygls") && text.includes("careful") && text.includes("hello"));
+        assert.ok(!text.includes("dbg-noise") && !text.includes("trace-noise"));
+        assert.strictEqual(ch.get_exit_code(), 1);
+        assert.strictEqual(seen_code, 1);
     });
 
-    test("guard_client_stop still lets callers observe the rejection", async () => {
-        const client = { stop: () => Promise.reject(new Error("nope")) };
-        diag.guard_client_stop(client);
-        await assert.rejects(client.stop(), /nope/);
+    test("level methods fall back to appendLine on a plain OutputChannel; level defaults are safe", () => {
+        const lines = [];
+        const ch = diag.make_capturing_channel({ appendLine: (l) => lines.push(l) });
+        ch.error("e");
+        ch.trace("t");
+        assert.deepStrictEqual(lines, ["e", "t"]);
+        assert.strictEqual(ch.logLevel, 3);
+        const sub = ch.onDidChangeLogLevel(() => {});
+        assert.strictEqual(typeof sub.dispose, "function");
+        assert.doesNotThrow(() => ch.error("x") && ch.warn("y"));
+    });
+
+    test("level methods are safe with no inner channel", () => {
+        const ch = diag.make_capturing_channel(undefined);
+        assert.doesNotThrow(() => {
+            ch.error("a");
+            ch.info("b");
+            ch.show();
+            ch.onDidChangeLogLevel(() => {}).dispose();
+        });
+        assert.strictEqual(ch.name, "Adams CMD Language Server");
+    });
+
+    test("dispose never disposes the shared inner channel", () => {
+        let disposed = false;
+        const ch = diag.make_capturing_channel({ dispose: () => (disposed = true) });
+        ch.dispose();
+        assert.strictEqual(disposed, false);
     });
 });
 
@@ -470,34 +505,5 @@ suite("cmd_lsp_diagnostics: make_error_handler / is_running", () => {
         assert.strictEqual(diag.is_running({ state: 3 }, State), false);
         assert.strictEqual(diag.is_running({}, State), true);
     });
-
-    test("guard_client_start_promise marks the library's start promise as handled", (done) => {
-        const unhandled = [];
-        const on_unhandled = (r) => unhandled.push(r);
-        process.on("unhandledRejection", on_unhandled);
-        const client = {
-            createOnStartPromise() {
-                let reject;
-                const p = new Promise((_, rej) => (reject = rej));
-                return [p, () => {}, reject];
-            },
-        };
-        diag.guard_client_start_promise(client);
-        const [, , reject] = client.createOnStartPromise();
-        reject(new Error("Pending response rejected since connection got disposed"));
-        setTimeout(() => {
-            process.removeListener("unhandledRejection", on_unhandled);
-            try {
-                assert.deepStrictEqual(unhandled, []);
-                done();
-            } catch (e) {
-                done(e);
-            }
-        }, 20);
-    });
-
-    test("harden_client is a no-op on objects without the library hooks", () => {
-        assert.doesNotThrow(() => diag.harden_client({}));
-        assert.doesNotThrow(() => diag.harden_client(null));
-    });
 });
+

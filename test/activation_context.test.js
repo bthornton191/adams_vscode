@@ -4,6 +4,7 @@ const assert = require("assert");
 const {
     parse_adams_version,
     parse_launch_kind,
+    has_custom_launch_command,
     parse_workspace_kind,
     collect_activation_context,
     send_extension_activated,
@@ -123,6 +124,37 @@ suite("activation_context", () => {
         });
     });
 
+    suite("has_custom_launch_command", () => {
+        const cases = [
+            [undefined, false],
+            [null, false],
+            ["", false],
+            ["   ", false],
+            [42, false],
+            ["mdi.bat", false],
+            ["MDI.BAT", false],
+            ["  Mdi.Bat  ", false],
+            ["C:\\Program Files\\MSC.Software\\Adams\\2026_1\\common\\mdi.bat", true],
+            ["/opt/adams/2026_2_ga/common/mdi", true],
+            ["C:\\tools\\my_launcher.cmd", true],
+            ["/usr/local/bin/adams_wrapper", true],
+        ];
+        for (const [input, expected] of cases) {
+            test(`${JSON.stringify(input)} -> ${expected}`, () => {
+                assert.strictEqual(has_custom_launch_command(input), expected);
+            });
+        }
+
+        test("agrees with parse_launch_kind: true exactly when kind is not unset", () => {
+            for (const [input] of cases) {
+                assert.strictEqual(
+                    has_custom_launch_command(input),
+                    parse_launch_kind(input) !== "unset",
+                );
+            }
+        });
+    });
+
     suite("collect_activation_context", () => {
         test("collects every property and activation_ms", () => {
             const { properties, measurements } = collect_activation_context(
@@ -133,6 +165,7 @@ suite("activation_context", () => {
             assert.deepStrictEqual(properties, {
                 adams_version: "2023_4_1",
                 adams_launch_kind: "mdi_bat",
+                has_custom_launch_command: "true",
                 ui_language: "de",
                 workspace_kind: "folder",
                 has_cmd_files_open: "true",
@@ -219,6 +252,7 @@ suite("activation_context", () => {
             assert.strictEqual(props.schema_loaded, "true");
             assert.strictEqual(props.adams_version, "2026_2_ga");
             assert.strictEqual(props.adams_launch_kind, "mdi_bat");
+            assert.strictEqual(props.has_custom_launch_command, "true");
             assert.strictEqual(props.ui_language, "zh-cn");
             assert.strictEqual(props.workspace_kind, "folder");
             assert.strictEqual(props.has_cmd_files_open, "true");
@@ -227,6 +261,21 @@ suite("activation_context", () => {
             assert.strictEqual(props.schema, "2");
             assert.strictEqual(measurements.function_doc_count, 7);
             assert.strictEqual(measurements.activation_ms, 40);
+        });
+
+        test("has_custom_launch_command is \"false\" with the default setting", () => {
+            const reporter = makeReporter();
+            send_extension_activated(
+                reporter,
+                makeVscode({ launch_command: "mdi.bat" }),
+                0,
+                { has_custom_launch_command: "true" },
+                {},
+                () => 1,
+            );
+            const props = reporter.calls.events[0][1];
+            assert.strictEqual(props.has_custom_launch_command, "false");
+            assert.strictEqual(props.adams_launch_kind, "unset");
         });
 
         test("no property value contains a path", () => {

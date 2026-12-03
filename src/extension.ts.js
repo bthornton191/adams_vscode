@@ -352,7 +352,8 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
             {
                 schema_loaded: String(!!command_tree),
                 lsp_enabled: String(!!config.get("linter.enabled")),
-                has_custom_launch_command: String(!!config.get("adamsLaunchCommand")),
+                // has_custom_launch_command is added by send_extension_activated
+                // (activation_context.ts.js), derived from adams_launch_kind.
                 auto_load_stubfiles: String(!!config.get("runInAdams.autoLoadAdamspyStubs")),
                 auto_load_site_packages: String(
                     !!config.get("runInAdams.autoLoadAdamsSitePackages"),
