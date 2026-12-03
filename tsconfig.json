@@ -1,7 +1,8 @@
 {
     "compilerOptions": {
-        "module": "commonjs",
+        "module": "node16",
         "target": "es2020",
+        "moduleResolution": "node16",
         "jsx": "preserve",
         "strictFunctionTypes": true,
         "allowJs": true,
