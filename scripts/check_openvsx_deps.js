@@ -135,32 +135,35 @@ function read_vsix_info(vsix) {
 
 /**
  * @param {string[]} argv process.argv
- * @param {{fetcher?: typeof fetch_status, sleep?: typeof real_sleep, read_info?: typeof read_vsix_info}} [injected]
+ * @param {{fetcher?: typeof fetch_status, sleep?: typeof real_sleep, read_info?: typeof read_vsix_info, log?: (line: string) => void, error?: (line: string) => void}} [injected]
  * @returns {Promise<number>} exit code
  */
-async function main(argv, { fetcher = fetch_status, sleep = real_sleep, read_info = read_vsix_info } = {}) {
+async function main(
+    argv,
+    { fetcher = fetch_status, sleep = real_sleep, read_info = read_vsix_info, log = console.log, error = console.error } = {}
+) {
     const args = argv.slice(2);
     const warn_on_network_error = args.includes("--warn-on-network-error");
     const files = args.filter((a) => !a.startsWith("--"));
     const unknown = args.filter((a) => a.startsWith("--") && a !== "--warn-on-network-error");
     if (unknown.length > 0 || files.length < 1 || files.length > 2) {
-        console.error("Usage: check_openvsx_deps.js <openvsx.vsix> [<marketplace.vsix>] [--warn-on-network-error]");
+        error("Usage: check_openvsx_deps.js <openvsx.vsix> [<marketplace.vsix>] [--warn-on-network-error]");
         return 2;
     }
 
     let failed = false;
     const openvsx = read_info(files[0]);
-    console.log(`${files[0]}: version ${openvsx.version}, pre-release ${openvsx.prerelease}, extensionDependencies [${openvsx.dependencies.join(", ")}]`);
+    log(`${files[0]}: version ${openvsx.version}, pre-release ${openvsx.prerelease}, extensionDependencies [${openvsx.dependencies.join(", ")}]`);
 
     if (files[1]) {
         const marketplace = read_info(files[1]);
-        console.log(`${files[1]}: version ${marketplace.version}, pre-release ${marketplace.prerelease}`);
+        log(`${files[1]}: version ${marketplace.version}, pre-release ${marketplace.prerelease}`);
         if (openvsx.version !== marketplace.version) {
-            console.error(`::error::Version mismatch: ${files[0]} is ${openvsx.version}, ${files[1]} is ${marketplace.version}`);
+            error(`::error::Version mismatch: ${files[0]} is ${openvsx.version}, ${files[1]} is ${marketplace.version}`);
             failed = true;
         }
         if (openvsx.prerelease !== marketplace.prerelease) {
-            console.error(
+            error(
                 `::error::Pre-release flag mismatch: ${files[0]} is ${openvsx.prerelease}, ${files[1]} is ${marketplace.prerelease}`
             );
             failed = true;
@@ -173,14 +176,14 @@ async function main(argv, { fetcher = fetch_status, sleep = real_sleep, read_inf
     }
     for (const r of results) {
         if (r.state === "present") {
-            console.log(`ok: ${r.dep} is on Open VSX (${r.detail})`);
+            log(`ok: ${r.dep} is on Open VSX (${r.detail})`);
         } else if (r.state === "missing") {
-            console.error(`::error::Open VSX cannot resolve extension dependency ${r.dep} (${r.detail}). Publishing would fail.`);
+            error(`::error::Open VSX cannot resolve extension dependency ${r.dep} (${r.detail}). Publishing would fail.`);
             failed = true;
         } else if (warn_on_network_error) {
-            console.log(`::warning::Could not check ${r.dep} on Open VSX: ${r.detail}`);
+            log(`::warning::Could not check ${r.dep} on Open VSX: ${r.detail}`);
         } else {
-            console.error(`::error::Could not check ${r.dep} on Open VSX: ${r.detail}`);
+            error(`::error::Could not check ${r.dep} on Open VSX: ${r.detail}`);
             failed = true;
         }
     }

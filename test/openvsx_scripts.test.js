@@ -67,6 +67,16 @@ suite("openvsx_manifest", () => {
     });
 });
 
+/** @param {string} p */
+function make_writable(p) {
+    fs.chmodSync(p, 0o777);
+    if (fs.statSync(p).isDirectory()) {
+        for (const name of fs.readdirSync(p)) {
+            make_writable(path.join(p, name));
+        }
+    }
+}
+
 suite("build_openvsx_vsix", () => {
     /** @type {string} */
     let dir = "";
@@ -79,6 +89,9 @@ suite("build_openvsx_vsix", () => {
     });
 
     teardown(() => {
+        // Git object files are read-only, and Windows refuses to delete them
+        // unless they are made writable first.
+        make_writable(dir);
         fs.rmSync(dir, { recursive: true, force: true });
     });
 
@@ -293,75 +306,73 @@ suite("check_openvsx_deps helpers", () => {
 suite("check_openvsx_deps main", () => {
     const noSleep = () => Promise.resolve();
     const info = (deps, version = "2.7.0", prerelease = false) => ({ version, dependencies: deps, prerelease });
+    /** @type {Record<string, any>} */
     const infos = {
         "openvsx.vsix": info(["ms-python.python", "ms-python.debugpy"]),
         "marketplace.vsix": info([PYLANCE, "ms-python.python", "ms-python.debugpy"]),
     };
-    const read_info = (f) => infos[f];
+    const read_info = (/** @type {string} */ f) => infos[f];
     const argv = (...a) => ["node", "check_openvsx_deps.js", ...a];
-    let logs;
-    let orig_log;
-    let orig_err;
+    /** @type {string[]} */
+    let logs = [];
+    /** @param {Record<string, any>} injected */
+    const run = (args, injected) =>
+        check.main(args, {
+            sleep: noSleep,
+            read_info,
+            ...injected,
+            log: (/** @type {string} */ l) => void logs.push(l),
+            error: (/** @type {string} */ l) => void logs.push(l),
+        });
 
     setup(() => {
         logs = [];
-        orig_log = console.log;
-        orig_err = console.error;
-        console.log = (...a) => logs.push(a.join(" "));
-        console.error = (...a) => logs.push(a.join(" "));
-    });
-    teardown(() => {
-        console.log = orig_log;
-        console.error = orig_err;
     });
 
     test("passes when all dependencies of the Open VSX VSIX resolve", async () => {
-        const code = await check.main(argv("openvsx.vsix", "marketplace.vsix"), { fetcher: async () => 200, sleep: noSleep, read_info });
+        const code = await run(argv("openvsx.vsix", "marketplace.vsix"), { fetcher: async () => 200 });
         assert.strictEqual(code, 0);
     });
 
     test("fails and names Pylance when the dependency is missing (the 2.7.0 failure)", async () => {
-        const fetcher = async (u) => (u.endsWith("/vscode-pylance") ? 404 : 200);
-        const code = await check.main(argv("marketplace.vsix"), { fetcher, sleep: noSleep, read_info });
+        const fetcher = async (/** @type {string} */ u) => (u.endsWith("/vscode-pylance") ? 404 : 200);
+        const code = await run(argv("marketplace.vsix"), { fetcher });
         assert.strictEqual(code, 1);
         assert.ok(logs.some((l) => l.includes(PYLANCE) && l.includes("::error::")));
     });
 
     test("a 404 still fails with --warn-on-network-error", async () => {
-        const code = await check.main(argv("marketplace.vsix", "--warn-on-network-error"), {
-            fetcher: async (u) => (u.endsWith("/vscode-pylance") ? 404 : 200),
-            sleep: noSleep,
-            read_info,
-        });
+        const fetcher = async (/** @type {string} */ u) => (u.endsWith("/vscode-pylance") ? 404 : 200);
+        const code = await run(argv("marketplace.vsix", "--warn-on-network-error"), { fetcher });
         assert.strictEqual(code, 1);
     });
 
     test("unreachable fails by default and warns with --warn-on-network-error", async () => {
         const fetcher = async () => 503;
-        const hard = await check.main(argv("openvsx.vsix"), { fetcher, sleep: noSleep, read_info });
+        const hard = await run(argv("openvsx.vsix"), { fetcher });
         assert.strictEqual(hard, 1);
         logs.length = 0;
-        const soft = await check.main(argv("openvsx.vsix", "--warn-on-network-error"), { fetcher, sleep: noSleep, read_info });
+        const soft = await run(argv("openvsx.vsix", "--warn-on-network-error"), { fetcher });
         assert.strictEqual(soft, 0);
         assert.ok(logs.some((l) => l.startsWith("::warning::")));
     });
 
     test("fails on a version mismatch between the two VSIXs", async () => {
         infos["other.vsix"] = info(["ms-python.python"], "2.7.1");
-        const code = await check.main(argv("openvsx.vsix", "other.vsix"), { fetcher: async () => 200, sleep: noSleep, read_info });
+        const code = await run(argv("openvsx.vsix", "other.vsix"), { fetcher: async () => 200 });
         assert.strictEqual(code, 1);
         assert.ok(logs.some((l) => l.includes("Version mismatch")));
     });
 
     test("fails on a pre-release flag mismatch between the two VSIXs", async () => {
         infos["pre.vsix"] = info(["ms-python.python"], "2.7.0", true);
-        const code = await check.main(argv("openvsx.vsix", "pre.vsix"), { fetcher: async () => 200, sleep: noSleep, read_info });
+        const code = await run(argv("openvsx.vsix", "pre.vsix"), { fetcher: async () => 200 });
         assert.strictEqual(code, 1);
         assert.ok(logs.some((l) => l.includes("Pre-release flag mismatch")));
     });
 
     test("bad usage exits 2", async () => {
-        assert.strictEqual(await check.main(argv(), { read_info }), 2);
-        assert.strictEqual(await check.main(argv("a", "b", "c"), { read_info }), 2);
+        assert.strictEqual(await run(argv(), {}), 2);
+        assert.strictEqual(await run(argv("a", "b", "c"), {}), 2);
     });
 });
