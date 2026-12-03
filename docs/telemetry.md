@@ -356,7 +356,7 @@ Sent when `client.start()` resolved and the client state is Running.
 ### `lsp_start_failed` (error event)
 
 Sent when `client.start()` rejects, or resolves while the client is not
-Running (vscode-languageclient 9.x does this when the server dies during
+Running (vscode-languageclient does this when the server dies during
 `initialize`).
 
 - Properties: `error_message` (sanitised: paths replaced by `<path>`, 200 chars,
@@ -380,7 +380,8 @@ Running (vscode-languageclient 9.x does this when the server dies during
 | `unknown` | none of the above |
 
 The server's stderr is captured locally (first 8 KB, through a wrapper around
-the client's output channel) only to pick a category. It is never sent.
+the client's output channel, the *Adams CMD Language Server* `LogOutputChannel`)
+only to pick a category. It is never sent.
 
 ### `lsp_server_crashed` (error event, new)
 
@@ -415,6 +416,8 @@ and shows at most one warning notification per session with a
 ## `unhandlederror`
 
 This event comes from VS Code's extension host reporting an unhandled promise
-rejection, not from our code. Before this change every failed LSP start produced
-several (9,051 in 90 days). See the CHANGELOG for the vscode-languageclient
-9.0.1 behaviour that caused them and how the client is now hardened.
+rejection, not from our code. With vscode-languageclient 9.0.1 every failed LSP
+start produced several (9,051 in the 90 days before 2.7.0). Since the upgrade to
+vscode-languageclient 12 (and the removal of the 9.x `harden_client` patches) a
+failed start produces none; `test/cmd_lsp_unhandled.test.js` asserts that against
+the real client. A new `unhandlederror` from the linter is a regression.

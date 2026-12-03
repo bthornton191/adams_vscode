@@ -383,14 +383,22 @@ function extract_exit_code(text) {
 }
 
 /**
- * Wrap an output channel so the first MAX_CAPTURE_CHARS of what the language
+ * Wrap a (Log)OutputChannel so the first MAX_CAPTURE_CHARS of what the language
  * client writes (server stderr and its own log lines) are kept for local
  * classification. Everything is still forwarded to the real channel. The
  * captured text is never sent anywhere.
  *
- * @param {import("vscode").OutputChannel} inner
+ * vscode-languageclient 12 requires a `LogOutputChannel`: it logs through
+ * `error` / `warn` / `info` / `debug` / `trace` (server stderr arrives via
+ * `error`, stdout via `info`, "Server process exited with code N." via `error`),
+ * reads `logLevel` and subscribes to `onDidChangeLogLevel`. Those are forwarded;
+ * when `inner` is a plain OutputChannel (tests) the level methods fall back to
+ * `appendLine`. `debug` and `trace` are forwarded but not captured: they are
+ * high-volume and would crowd the stderr text out of the bounded buffer.
+ *
+ * @param {any} inner - a vscode.LogOutputChannel (or a plain OutputChannel in tests)
  * @param {(code: number) => void} [on_exit_code] - called when the library logs the server's exit code
- * @returns {object} OutputChannel-compatible, plus `get_text()` / `get_exit_code()`
+ * @returns {object} LogOutputChannel-compatible, plus `get_text()` / `get_exit_code()`
  */
 function make_capturing_channel(inner, on_exit_code) {
     let text = "";
@@ -423,10 +431,48 @@ function make_capturing_channel(inner, on_exit_code) {
         };
     }
 
+    /** Level method: forward to inner[level], or appendLine on a plain channel. */
+    function level_method(level, do_capture) {
+        return function (message) {
+            if (do_capture) {
+                capture(String(message) + "\n");
+            }
+            try {
+                if (inner && typeof inner[level] === "function") {
+                    return inner[level].apply(inner, arguments);
+                }
+                if (inner && typeof inner.appendLine === "function") {
+                    return inner.appendLine(String(message));
+                }
+            } catch (e) {
+                // e.g. "Channel has been closed" for server output that arrives after the
+                // extension disposed the channel: it must not become an uncaught exception.
+            }
+            return undefined;
+        };
+    }
+
+    const no_listener = { dispose: function () {} };
+
     return {
         get name() {
-            return inner ? inner.name : "Adams CMD Language Server";
+            return inner && inner.name ? inner.name : "Adams CMD Language Server";
         },
+        // vscode.LogLevel.Info (3) when the inner channel is not a LogOutputChannel
+        get logLevel() {
+            return inner && typeof inner.logLevel === "number" ? inner.logLevel : 3;
+        },
+        onDidChangeLogLevel: function (listener) {
+            if (inner && typeof inner.onDidChangeLogLevel === "function") {
+                return inner.onDidChangeLogLevel(listener);
+            }
+            return no_listener;
+        },
+        error: level_method("error", true),
+        warn: level_method("warn", true),
+        info: level_method("info", true),
+        debug: level_method("debug", false),
+        trace: level_method("trace", false),
         append: function (value) {
             capture(value);
             return forward("append").apply(null, arguments);
@@ -447,33 +493,6 @@ function make_capturing_channel(inner, on_exit_code) {
         get_exit_code: function () {
             return exit_code;
         },
-    };
-}
-
-/**
- * Make a LanguageClient's `stop()` safe to call without a handler.
- *
- * vscode-languageclient 9.0.x calls `void this.stop()` from inside
- * `doInitialize` when initialization fails. At that point the state is
- * `starting`/`startFailed`, so `shutdown()` throws "Client is not running and
- * can't be stopped" and the discarded promise rejects with no handler: the
- * extension host reports it as an unhandled rejection (the `unhandlederror`
- * telemetry event). Marking the returned promise as handled removes the
- * noise; callers that await the promise still see the rejection.
- *
- * @param {object} client
- */
-function guard_client_stop(client) {
-    if (!client || typeof client.stop !== "function") {
-        return;
-    }
-    const original_stop = client.stop;
-    client.stop = function () {
-        const result = original_stop.apply(client, arguments);
-        if (result && typeof result.catch === "function") {
-            result.catch(function () {});
-        }
-        return result;
     };
 }
 
@@ -536,48 +555,7 @@ function is_running(client, State) {
     return typeof client.state !== "number" || client.state === running;
 }
 
-/**
- * Second source of `unhandlederror`: the library's own "on start" promise.
- *
- * `BaseLanguageClient.start()` creates `_onStart` via `createOnStartPromise()`,
- * and ends with `return this._onStart`. When the server's connection closes
- * during `initialize`, `handleConnectionClosed()` resets `_onStart` to
- * `undefined` first, so `start()` returns `undefined` (it RESOLVES) while the
- * original promise is rejected with "Pending response rejected since
- * connection got disposed" and nothing holds it: an unhandled rejection.
- * Marking each created promise as handled removes the noise without changing
- * what callers observe. `createOnStartPromise` is a protected library method;
- * if it is absent (library upgrade) this is a no-op.
- *
- * @param {object} client
- */
-function guard_client_start_promise(client) {
-    if (!client || typeof client.createOnStartPromise !== "function") {
-        return;
-    }
-    const original = client.createOnStartPromise;
-    client.createOnStartPromise = function () {
-        const created = original.apply(client, arguments);
-        try {
-            if (Array.isArray(created) && created[0] && typeof created[0].catch === "function") {
-                created[0].catch(function () {});
-            }
-        } catch (e) {
-            // never break the client over diagnostics
-        }
-        return created;
-    };
-}
-
-/** Apply every unhandled-rejection guard to a LanguageClient. */
-function harden_client(client) {
-    guard_client_stop(client);
-    guard_client_start_promise(client);
-}
-
 exports.is_running = is_running;
-exports.guard_client_start_promise = guard_client_start_promise;
-exports.harden_client = harden_client;
 exports.MIN_PYTHON = MIN_PYTHON;
 exports.PROBE_TIMEOUT_MS = PROBE_TIMEOUT_MS;
 exports.PROBE_CODE = PROBE_CODE;
@@ -594,5 +572,4 @@ exports.sanitize_message = sanitize_message;
 exports.classify_error = classify_error;
 exports.extract_exit_code = extract_exit_code;
 exports.make_capturing_channel = make_capturing_channel;
-exports.guard_client_stop = guard_client_stop;
 exports.make_error_handler = make_error_handler;
