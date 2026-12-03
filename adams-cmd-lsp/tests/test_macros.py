@@ -1355,3 +1355,41 @@ def test_glob_match_agrees_with_pathlib(glob_tree, pattern):
 def test_glob_match_root_level_and_separators(rel, pattern, hit):
     """'**' matches zero folders (root-level files) — fnmatch needs a literal '/'."""
     assert glob_match(rel, pattern) is hit
+
+
+# ---------------------------------------------------------------------------
+# Whitespace normalisation of macro command keys
+# ---------------------------------------------------------------------------
+
+def test_normalize_command_key():
+    from adams_cmd_lsp.macros import normalize_command_key
+    assert normalize_command_key("  Amachinery  gear\ttool  ") == "amachinery gear tool"
+
+
+def test_registry_lookup_ignores_extra_whitespace():
+    """A call with a doubled space finds the single-spaced macro (Adams accepts it)."""
+    reg = MacroRegistry()
+    macro = MacroDefinition(command="amachinery gear adv_3d element tool file_info", parameters={})
+    reg.register(macro)
+    assert reg.lookup_command("amachinery gear adv_3d element  tool file_info") is macro
+    assert reg.has_command("amachinery  gear adv_3d element tool\tfile_info")
+
+
+def test_registry_register_normalises_whitespace_in_definition():
+    """A header written with extra spaces is stored single-spaced."""
+    reg = MacroRegistry()
+    reg.register(MacroDefinition(command="cdm  wear", parameters={}))
+    assert [k for k, _ in reg.items()] == ["cdm wear"]
+    assert reg.lookup_command("cdm wear") is not None
+
+
+def test_parse_macro_file_normalises_header_whitespace():
+    m = _mac("!USER_ENTERED_COMMAND  cdm   wear  tool \n!$part:t=part\n")
+    assert m.command == "cdm wear tool"
+
+
+def test_extract_macro_create_normalises_user_entered_command_whitespace():
+    schema = _Schema.load()
+    stmts = _parse_stmts('macro create macro_name=m1 user_entered_command="cdm  wear" commands="list_info"\n')
+    defs = extract_macros_from_statements(stmts, schema)
+    assert [d.command for d in defs] == ["cdm wear"]

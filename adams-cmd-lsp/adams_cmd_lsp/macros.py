@@ -10,6 +10,7 @@ Provides:
   - scan_macro_paths — legacy wrapper (directory list) kept for compat
   - extract_macros_from_statements — collect macros defined inline via
                                      'macro create' / 'macro read'
+  - normalize_command_key — canonical (lower-case, single-spaced) macro key
   - DEFAULT_IGNORE_DIRS — public alias for _DEFAULT_IGNORE_DIRS (used by
                           reference indexer and other modules)
 """
@@ -51,6 +52,17 @@ class MacroDefinition:
     source_file: str = ""                           # absolute path to defining file
     line: int = 0                                   # 0-based line of !USER_ENTERED_COMMAND
     description: Optional[str] = None              # help string from header or help_string= arg
+
+
+def normalize_command_key(command_key: str) -> str:
+    """Lower-case *command_key* and collapse every whitespace run to one space.
+
+    Adams treats any amount of whitespace between command keywords as a single
+    separator (``amachinery gear  tool`` runs the same macro as
+    ``amachinery gear tool``), so every macro key is stored and looked up in
+    this form.
+    """
+    return " ".join(command_key.lower().split())
 
 
 def _compute_min_prefixes(names):
@@ -448,7 +460,7 @@ def parse_macro_file(text: str, source_file: str = "") -> Optional[MacroDefiniti
     for i, line in enumerate(lines):
         m = _USER_ENTERED_COMMAND_RE.match(line)
         if m:
-            command = m.group(1).strip().lower()
+            command = normalize_command_key(m.group(1))
             command_line = i
             break
 
@@ -485,18 +497,19 @@ class MacroRegistry:
 
     def register(self, macro_def: MacroDefinition) -> None:
         """Add *macro_def* to the registry.  Later registrations win."""
-        self._commands[macro_def.command.lower()] = macro_def
+        self._commands[normalize_command_key(macro_def.command)] = macro_def
 
     def lookup_command(self, command_key: str) -> Optional[MacroDefinition]:
         """Return the MacroDefinition for *command_key*, or None.
 
-        Matching is exact (after lower-casing).  The caller is responsible
-        for passing the full normalised command key (e.g. "cdm wear").
+        Matching is exact after lower-casing and collapsing whitespace runs,
+        so ``"cdm  wear"`` finds ``"cdm wear"``.  The caller is responsible for
+        passing the full command key.
         """
-        return self._commands.get(command_key.lower())
+        return self._commands.get(normalize_command_key(command_key))
 
     def has_command(self, command_key: str) -> bool:
-        return command_key.lower() in self._commands
+        return normalize_command_key(command_key) in self._commands
 
     def get_parameters(self, command_key: str) -> Optional[Dict[str, MacroParameter]]:
         macro = self.lookup_command(command_key)
@@ -903,7 +916,7 @@ def extract_macros_from_statements(
             continue
 
         results.append(MacroDefinition(
-            command=command.lower(),
+            command=normalize_command_key(command),
             parameters={},          # inline macro create doesn't expose parameters
             source_file=source_file,
             line=stmt.line_start,

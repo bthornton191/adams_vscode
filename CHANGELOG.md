@@ -92,8 +92,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- **CMD linter: Adams product commands are built in.** Commands that Adams products add to Adams View through macros (Adams Car, Adams Machinery, Gear AT, Bearing AT, Adams Driveline, ...; 4,323 commands from 26 products) are now part of the linter's command set, so `amachinery gear adv_3d element tool file_info ...` no longer raises E001 *Unknown command* on a machine without the product's macro files in the workspace. They resolve with abbreviations like native commands, get E002/E004 argument checks from the macro's declared parameters, and get hover, argument/value completion and Find All References from the language server. They live in `adams-cmd-lsp/adams_cmd_lsp/data/product_commands.json`, generated from the Adams source tree by `scripts/generate_product_commands.py` (command keywords, product, parameter names/types/defaults only). Product commands have their own command tree, checked only after the core commands, so no existing abbreviation changes meaning. A workspace macro with the same command (e.g. when editing the Adams source itself) still wins for go-to-definition and argument checks.
+
 ### Fixed
 
+- **CMD linter: extra whitespace between command keywords.** A macro call with two spaces (or a tab) between keywords, e.g. `amachinery gear adv_3d element  tool file_info`, raised E001 *Unknown command* even with the macro scanned, because the macro lookup compared the raw text. Adams treats any whitespace run as one separator, and the linter now does too: command keys are whitespace-collapsed in the parser and the macro registry, and diagnostic, hover and reference ranges still cover the text as written.
 - **Open VSX publishing.** Open VSX refuses an extension whose `extensionDependencies` it cannot resolve, and `ms-python.vscode-pylance` is not hosted there (the 2.7.0 publish failed with `Cannot resolve dependency: ms-python.vscode-pylance`, leaving Open VSX on 2.3.1). The release workflow now builds a separate `adams_vscode-openvsx.vsix` without the Pylance dependency (`scripts/make_openvsx_vsix.js`) and publishes that to Open VSX, after `scripts/check_openvsx_deps.js` has confirmed every remaining dependency resolves there. The Marketplace VSIX and the committed `package.json` still depend on Pylance, Python and debugpy.
 
 ## 2.7.0 (pre-release, December 2nd 2026)

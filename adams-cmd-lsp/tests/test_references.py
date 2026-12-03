@@ -244,3 +244,17 @@ def test_index_file_text_continuation_line_position():
     refs = index_file_text(text, _SCHEMA)
     assert len(refs) == 1
     assert refs[0].line == 0   # first physical line of the statement
+
+
+def test_index_file_text_normalises_whitespace_and_spans_source():
+    """Refs are keyed single-spaced; end_column covers the key as written."""
+    line = "cdm  wear part_name=p"
+    refs = index_file_text(line + "\n", _SCHEMA)
+    assert refs[0].command_key == "cdm wear"
+    assert refs[0].end_column == len("cdm  wear")
+
+
+def test_macro_index_get_references_ignores_extra_whitespace():
+    idx = MacroIndex()
+    idx.update_file("a.cmd", [MacroReference(command_key="cdm wear", line=0, column=0, end_column=9)])
+    assert len(idx.get_references("cdm  wear")) == 1

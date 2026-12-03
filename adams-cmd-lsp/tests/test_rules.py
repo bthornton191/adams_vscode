@@ -3179,3 +3179,25 @@ def test_e001_no_false_positive_shorthand_object_ref_rhs():
     assert len(e001) == 0, (
         f"E001 must not fire for 'VarName=.model.Part_1.Marker_1', got: {e001}"
     )
+
+
+def test_e001_suppressed_by_registry_with_extra_whitespace():
+    """A macro call with a doubled space between keywords must NOT fire E001."""
+    reg = _make_registry("amachinery gear adv_3d element tool file_info")
+    diags = _lint_with_registry(
+        "amachinery gear adv_3d element  tool file_info file_name=x calling_var=y\n",
+        reg,
+        rule_fn=rule_unknown_command,
+    )
+    e001 = [d for d in diags if d.code == "E001"]
+    assert len(e001) == 0, f"E001 must not fire for a double-spaced macro call, got: {e001}"
+
+
+def test_e001_suppressed_by_registry_with_extra_whitespace_across_continuation():
+    reg = _make_registry("cdm wear tool")
+    diags = _lint_with_registry(
+        "cdm  wear &\n    tool part_name=p\n",
+        reg,
+        rule_fn=rule_unknown_command,
+    )
+    assert not [d for d in diags if d.code == "E001"]

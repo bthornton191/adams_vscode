@@ -26,7 +26,7 @@ class Argument:
 
 @dataclass
 class Statement:
-    command_key: str                          # as written by user, normalised lowercase
+    command_key: str                          # as written by user, lower-cased, single-spaced
     resolved_command_key: Optional[str]       # canonical form after abbreviation resolution, or None
     arguments: List[Argument] = field(default_factory=list)
     command_key_tokens: List[Tuple[str, int, int]] = field(default_factory=list)  # [(token, line, col), ...]
@@ -494,6 +494,23 @@ def _extract_arguments(
     return arguments
 
 
+def command_key_end_column(stmt) -> int:
+    """Return the 0-based column one past the command key on its first line.
+
+    ``command_key`` is whitespace-collapsed, so its length no longer matches
+    the source span when keywords are separated by extra spaces.  This uses
+    the token positions instead: the end of the last command-key token that
+    sits on the statement's first line.  Falls back to start + len(command_key)
+    when no token positions are available.
+    """
+    tokens = [t for t in stmt.command_key_tokens if t[1] == stmt.line_start]
+    if tokens:
+        text, _line, col = tokens[-1]
+        return col + len(text)
+    start = stmt.command_key_tokens[0][2] if stmt.command_key_tokens else 0
+    return start + len(stmt.command_key)
+
+
 # ---------------------------------------------------------------------------
 # Top-level parse function
 # ---------------------------------------------------------------------------
@@ -546,7 +563,10 @@ def parse(text: str) -> List[Statement]:
 
         # Extract the command key (strip arg=value pairs)
         cmd_key_raw = _extract_command_key(stripped)
-        cmd_key = cmd_key_raw.lower()
+        # Lower-case and collapse whitespace runs: Adams treats any amount of
+        # whitespace between keywords as one separator, and continuation
+        # joining leaves runs of spaces where '&' lines were glued together.
+        cmd_key = " ".join(cmd_key_raw.lower().split())
 
         # Detect shorthand variable/property assignment: VarName=value,
         # .model.Var=value, $model.$name.prop=value, etc.

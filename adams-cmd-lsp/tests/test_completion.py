@@ -983,3 +983,55 @@ def dedent(text):
     """Simple textwrap.dedent replacement to avoid import."""
     import textwrap
     return textwrap.dedent(text)
+
+
+# ---------------------------------------------------------------------------
+# Adams product commands (schema product layer)
+# ---------------------------------------------------------------------------
+
+def _product_schema():
+    core = Schema.load(product_path=False)
+    data = {"commands": dict(core._core_commands), "command_tree": core._tree}
+    products = {"commands": {
+        "amachinery gear settings": {"product": "amachinery", "args": {
+            "units": {"type": "string", "macro_type": "list(mm,m)", "min_prefix": 1},
+            "precision": {"type": "integer", "macro_type": "integer", "min_prefix": 1},
+        }},
+        "amachinery gear helical_gear element create": {"product": "amachinery", "args": {}},
+    }}
+    return Schema(data, products)
+
+
+class TestProductCommandCompletion:
+    def setup_method(self):
+        srv._schema = _product_schema()
+        srv._macro_registry = None
+
+    def test_argument_names_after_product_command(self):
+        text = "amachinery gear settings "
+        ctx = srv._get_completion_context(text, 0, len(text), "file:///t.cmd")
+        assert ctx is not None and ctx[0] == "argument"
+        assert set(ctx[1].parameters) == {"units", "precision"}
+
+    def test_argument_names_after_abbreviated_product_command(self):
+        text = "am gear set u"
+        ctx = srv._get_completion_context(text, 0, len(text), "file:///t.cmd")
+        assert ctx is not None and ctx[0] == "argument"
+        assert ctx[3] == "u"
+
+    def test_enum_values_for_product_argument(self):
+        text = "amachinery gear settings units="
+        ctx = srv._get_completion_context(text, 0, len(text), "file:///t.cmd")
+        assert ctx is not None and ctx[0] == "value"
+        assert srv._parse_list_type_values(ctx[1].type_str) == ["mm", "m"]
+
+    def test_core_command_still_deferred_to_js(self):
+        text = "marker create "
+        assert srv._get_completion_context(text, 0, len(text), "file:///t.cmd") is None
+
+    def test_lookup_macro_for_product_command(self):
+        m = srv._lookup_macro_for_cmd("amachinery  gear settings", [], 0, "file:///t.cmd")
+        assert m is not None and m.command == "amachinery gear settings"
+
+    def test_lookup_macro_for_core_command_is_none(self):
+        assert srv._lookup_macro_for_cmd("marker create", [], 0, "file:///t.cmd") is None
