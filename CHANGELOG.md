@@ -92,6 +92,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Open VSX publishing.** Open VSX refuses an extension whose `extensionDependencies` it cannot resolve, and `ms-python.vscode-pylance` is not hosted there (the 2.7.0 publish failed with `Cannot resolve dependency: ms-python.vscode-pylance`, leaving Open VSX on 2.3.1). The release workflow now builds a separate `adams_vscode-openvsx.vsix` without the Pylance dependency (`scripts/make_openvsx_vsix.js`) and publishes that to Open VSX, after `scripts/check_openvsx_deps.js` has confirmed every remaining dependency resolves there. The Marketplace VSIX and the committed `package.json` still depend on Pylance, Python and debugpy.
+
 ## 2.7.0 (pre-release, December 2nd 2026)
 
 Pre-release for beta testers (VS Code: "Switch to Pre-Release Version" on the extension page). 2.6.0 was never built; the next general release will be 2.8.0.

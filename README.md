@@ -316,6 +316,8 @@ a user defined value. The default is `.mdi`. This is useful when the macro uses 
 - [MSC Adams](https://www.cadence.com/en_US/home/tools/msc-software/adams.html)
 - *(Optional, for "Debug in Adams Solver" only)* the [C/C++ extension (`ms-vscode.cpptools`)](https://marketplace.visualstudio.com/items?itemName=ms-vscode.cpptools). You will be prompted to install it on first use if it is missing.
 
+**Open VSX (VSCodium, Cursor, etc.):** the build published to [Open VSX](https://open-vsx.org/extension/savvyanalyst/msc-adams) does not install Pylance, which is not hosted on Open VSX. Full Adams Python IntelliSense through the bundled stubs needs Pylance; in other editors you get whatever your Python language server provides.
+
 # Known Issues
 
 <details>

@@ -153,14 +153,27 @@ jobs:
         shell: bash
         run: npx --no-install vsce package -o adams_vscode.vsix
 
+      - name: Package VSIX (Open VSX)
+        # Same extension minus ms-python.vscode-pylance (not on open-vsx.org).
+        shell: bash
+        run: node scripts/make_openvsx_vsix.js
+
+      - name: Check Open VSX dependencies
+        # An open-vsx.org outage only warns; a real 404 still fails.
+        shell: bash
+        run: node scripts/check_openvsx_deps.js adams_vscode-openvsx.vsix adams_vscode.vsix --warn-on-network-error
+
       - name: VSIX size
         shell: bash
         run: |
-          ls -l adams_vscode.vsix
+          ls -l adams_vscode.vsix adams_vscode-openvsx.vsix
           echo "VSIX size: $(wc -c < adams_vscode.vsix) bytes"
+          echo "VSIX size (Open VSX): $(wc -c < adams_vscode-openvsx.vsix) bytes"
 
       - uses: actions/upload-artifact@v4
         with:
           name: adams_vscode-vsix-ci
-          path: adams_vscode.vsix
+          path: |
+            adams_vscode.vsix
+            adams_vscode-openvsx.vsix
           if-no-files-found: error

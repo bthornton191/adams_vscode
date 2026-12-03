@@ -74,6 +74,20 @@ jobs:
         shell: bash
         run: $VSCE package $PRE_RELEASE_FLAG -o adams_vscode.vsix
 
+      - name: Package (Open VSX)
+        # Same extension minus ms-python.vscode-pylance: Pylance is not on
+        # open-vsx.org, which refuses an extension with an unresolvable
+        # dependency. The script rewrites package.json for the package step
+        # and restores it afterwards; VSCE is picked up from the job env.
+        shell: bash
+        run: node scripts/make_openvsx_vsix.js $PRE_RELEASE_FLAG
+
+      - name: Check Open VSX dependencies
+        # Before any publish step, so an unresolvable dependency fails the run
+        # before the Marketplace publish. No --warn-on-network-error: hard fail.
+        shell: bash
+        run: node scripts/check_openvsx_deps.js adams_vscode-openvsx.vsix adams_vscode.vsix
+
       - name: Publish to VS Code Marketplace
         shell: bash
         # --skip-duplicate makes a re-run safe after a later step fails.
@@ -85,10 +99,12 @@ jobs:
         # rather than falling back to a stored token. Pre-release status comes
         # from the VSIX manifest (vsce package --pre-release); ovsx ignores the
         # flag for a prepackaged VSIX.
-        run: npx --yes ovsx@1.4.0 publish adams_vscode.vsix --trusted-publishing --skip-duplicate
+        run: npx --yes ovsx@1.4.0 publish adams_vscode-openvsx.vsix --trusted-publishing --skip-duplicate
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: adams_vscode-vsix
-          path: adams_vscode.vsix
+          path: |
+            adams_vscode.vsix
+            adams_vscode-openvsx.vsix
