@@ -92,6 +92,10 @@
 
 ## [Unreleased]
 
+### Telemetry schema changes
+
+- **`extension_activated.has_custom_launch_command` now carries information.** It was `"true"` for every activation (the `msc-adams.adamsLaunchCommand` default `mdi.bat` is non-empty). It is now `"true"` only when the setting is not blank / the default `mdi.bat`, i.e. when `adams_launch_kind` is not `unset`, via the new `has_custom_launch_command()` helper in `src/activation_context.ts.js`. Values from 2.7.0 and earlier are always `"true"` and should be ignored.
+
 ### Fixed
 
 - **Open VSX publishing.** Open VSX refuses an extension whose `extensionDependencies` it cannot resolve, and `ms-python.vscode-pylance` is not hosted there (the 2.7.0 publish failed with `Cannot resolve dependency: ms-python.vscode-pylance`, leaving Open VSX on 2.3.1). The release workflow now builds a separate `adams_vscode-openvsx.vsix` without the Pylance dependency (`scripts/make_openvsx_vsix.js`) and publishes that to Open VSX, after `scripts/check_openvsx_deps.js` has confirmed every remaining dependency resolves there. The Marketplace VSIX and the committed `package.json` still depend on Pylance, Python and debugpy.

@@ -190,6 +190,13 @@ was actually added.
 ### `extension_activated`
 * Properties: `schema_loaded`, `lsp_enabled`, `has_custom_launch_command`,
   `auto_load_stubfiles`, `auto_load_site_packages` (all `"true"` | `"false"`).
+  * `has_custom_launch_command` is `"true"` only when the user set
+    `msc-adams.adamsLaunchCommand` to something other than the package.json
+    default: exactly when `adams_launch_kind` is not `unset` (blank and `mdi.bat`,
+    in any case, count as unset). It is added by `src/activation_context.ts.js`
+    from the same normalisation as `adams_launch_kind`. **Values reported by
+    2.7.0 and earlier are always `"true"` (the setting's default `mdi.bat` is
+    non-empty) and carry no information; ignore them.**
 * Activation context (built by `src/activation_context.ts.js`; every lookup is
   guarded, so collecting it cannot break activation):
   * `adams_version`: the version folder of `msc-adams.adamsLaunchCommand`, e.g.
