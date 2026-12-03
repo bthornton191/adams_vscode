@@ -80,6 +80,18 @@ function parse_launch_kind(launch_command) {
 }
 
 /**
+ * Whether the user has set a launch command of their own. Derived from the same
+ * normalisation as `adams_launch_kind`, so it is `true` exactly when that kind
+ * is not `unset` (the package.json default `mdi.bat` is not a user choice).
+ *
+ * @param {*} launch_command - value of msc-adams.adamsLaunchCommand
+ * @returns {boolean}
+ */
+function has_custom_launch_command(launch_command) {
+    return parse_launch_kind(launch_command) !== "unset";
+}
+
+/**
  * @param {*} folders - vscode.workspace.workspaceFolders
  * @returns {"none"|"folder"|"multi_root"}
  */
@@ -117,6 +129,7 @@ function collect_activation_context(vscode, started_at, now = Date.now) {
     const properties = {
         adams_version: safe(() => parse_adams_version(launch_command), "unparsed"),
         adams_launch_kind: safe(() => parse_launch_kind(launch_command), "other"),
+        has_custom_launch_command: String(safe(() => has_custom_launch_command(launch_command), true)),
         ui_language: String(safe(() => vscode.env.language, "unknown") || "unknown"),
         workspace_kind: safe(
             () => parse_workspace_kind(vscode.workspace.workspaceFolders),
@@ -169,5 +182,6 @@ function send_extension_activated(
 exports.send_extension_activated = send_extension_activated;
 exports.parse_adams_version = parse_adams_version;
 exports.parse_launch_kind = parse_launch_kind;
+exports.has_custom_launch_command = has_custom_launch_command;
 exports.parse_workspace_kind = parse_workspace_kind;
 exports.collect_activation_context = collect_activation_context;
