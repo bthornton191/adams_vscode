@@ -22,14 +22,14 @@ from pygls.lsp.server import LanguageServer
 from lsprotocol import types
 
 from .linter import lint_text, _SEVERITY_ORDER
-from .parser import parse as _parse_cmd, _find_comment_start
+from .parser import parse as _parse_cmd, _find_comment_start, command_key_end_column
 from .schema import Schema
 from .diagnostics import Severity
 from .symbols import SymbolTable, build_symbol_table, _extract_eval_object_names, _EVAL_OBJECT_NAME_RE
 from .object_index import ObjectIndex, index_file_objects, _resolve_command_keys
 from .macros import (
     scan_macro_files, parse_macro_file, MacroRegistry, MacroDefinition, MacroParameter,
-    DEFAULT_MACRO_PATTERNS, extract_macros_from_statements,
+    DEFAULT_MACRO_PATTERNS, extract_macros_from_statements, normalize_command_key,
     is_pruned_dir, glob_match,
     _USER_ENTERED_COMMAND_RE, _COMMENT_PARAM_RE, _END_OF_PARAMETERS,
     resolve_macro_argument_name, _extract_params_from_text,
@@ -888,6 +888,45 @@ def _index_document(uri: str, text: str) -> None:
         pass
 
 
+def _product_macro_def(key: str):
+    """Return a MacroDefinition view of the product command *key*, or None.
+
+    Product commands (Adams Car, Machinery, ...) are macros in Adams, so the
+    hover/completion code written for workspace macros serves them too.  A
+    workspace macro with the same key (e.g. when editing the Adams source tree
+    itself) wins, so go-to-definition and references still reach its file.
+    """
+    if _schema is None or not _schema.is_product_command(key):
+        return None
+    if _macro_registry is not None:
+        macro_def = _macro_registry.lookup_command(key)
+        if macro_def is not None:
+            return macro_def
+    # Cache on the Schema instance itself: a module-level cache keyed by
+    # id(_schema) could hand back a stale entry after the schema is replaced.
+    cache = _schema.__dict__.setdefault("_product_def_cache", {})
+    macro_def = cache.get(key)
+    if macro_def is None:
+        cmd = _schema.get_command(key) or {}
+        params = {}
+        for name, arg in (cmd.get("args") or {}).items():
+            params[name] = MacroParameter(
+                name=name,
+                type_str=arg.get("macro_type"),
+                default=arg.get("default"),
+            )
+        product = _schema.get_product(key)
+        macro_def = MacroDefinition(
+            command=key,
+            parameters=params,
+            source_file="",
+            line=0,
+            description=f"{product} command" if product else None,
+        )
+        cache[key] = macro_def
+    return macro_def
+
+
 def _get_command_key_at_position(text: str, line: int, uri: str):
     """Return (origin, command_key, macro_def_or_None, origin_range) for the command at *line*.
 
@@ -895,7 +934,10 @@ def _get_command_key_at_position(text: str, line: int, uri: str):
     - ``"registry"``        — command matched a workspace macro in _macro_registry
     - ``"inline"``          — command matched an inline macro create/read in the file
     - ``"definition_site"`` — cursor is on a !USER_ENTERED_COMMAND line
-    - ``None``              — not a macro invocation (built-in or unrecognised)
+    - ``"product"``         — command is an Adams product command (schema
+      product layer) with no workspace macro behind it; *macro_def* is a
+      synthesized view with no source file
+    - ``None``              — not a macro invocation (core built-in or unrecognised)
 
     *origin_range* is a (line, col_start, col_end) tuple marking the command key
     span in the source document.
@@ -910,7 +952,7 @@ def _get_command_key_at_position(text: str, line: int, uri: str):
     if 0 <= line < len(lines):
         m = _USER_ENTERED_COMMAND_RE.match(lines[line])
         if m:
-            command_key = m.group(1).strip().lower()
+            command_key = normalize_command_key(m.group(1))
             col_start = m.start(1)
             col_end = col_start + len(m.group(1).strip())
             macro_def = _macro_registry.lookup_command(command_key) if _macro_registry else None
@@ -936,15 +978,25 @@ def _get_command_key_at_position(text: str, line: int, uri: str):
     if not tokens:
         return None
 
-    # If the command resolves as a built-in, it's not a macro
-    resolved_key, _ = _schema.resolve_command_key(tokens)
-    if resolved_key is not None:
-        return None
-
-    command_key = stmt.command_key.lower()
     first_line = lines[stmt.line_start] if 0 <= stmt.line_start < len(lines) else ""
     leading = len(first_line) - len(first_line.lstrip())
-    origin_range = (stmt.line_start, leading, leading + len(stmt.command_key))
+    origin_range = (stmt.line_start, leading, command_key_end_column(stmt))
+
+    # A core built-in is not a macro.  A product command is: report the
+    # workspace macro behind it when there is one, else the schema view.
+    resolved_key, _ = _schema.resolve_command_key(tokens)
+    if resolved_key is not None:
+        if not _schema.is_product_command(resolved_key):
+            return None
+        if _macro_registry is not None:
+            # Exact workspace-macro key first, then the canonical product key.
+            for key in (normalize_command_key(stmt.command_key), resolved_key):
+                macro_def = _macro_registry.lookup_command(key)
+                if macro_def is not None:
+                    return ("registry", macro_def.command, macro_def, origin_range)
+        return ("product", resolved_key, _product_macro_def(resolved_key), origin_range)
+
+    command_key = normalize_command_key(stmt.command_key)
 
     # Check registry (workspace .mac files)
     if _macro_registry is not None:
@@ -1248,7 +1300,7 @@ def goto_definition(params: types.DefinitionParams):
                 for file_path, ref in refs
             ]
             return locations if locations else None
-        if macro_def is not None:
+        if macro_def is not None and origin != "product":
             def_uri = _path_to_uri(macro_def.source_file) if macro_def.source_file else uri
             target_range = types.Range(
                 start=types.Position(line=macro_def.line, character=0),
@@ -1535,7 +1587,7 @@ def hover(params: types.HoverParams):
         return None
 
     origin, command_key, macro_def, origin_range = result
-    if origin not in ("registry", "inline"):
+    if origin not in ("registry", "inline", "product"):
         return None
 
     src_line, src_col_start, src_col_end = origin_range
@@ -1631,12 +1683,18 @@ def _lookup_macro_for_cmd(command_key: str, statements: list, stmt_line_start: i
     Checks the workspace macro registry first, then falls back to macros
     defined inline (via ``macro create`` / ``macro read``) earlier in the file.
     """
-    key = command_key.lower().strip()
+    key = normalize_command_key(command_key)
 
     if _macro_registry is not None:
         macro_def = _macro_registry.lookup_command(key)
         if macro_def is not None:
             return macro_def
+
+    if _schema is not None:
+        resolved, _ = _schema.resolve_command_key(key.split())
+        if resolved is not None:
+            # Core built-ins are the JS provider's; product commands are ours.
+            return _product_macro_def(resolved)
 
     if _schema is not None:
         path = _uri_to_path(uri)
@@ -1697,7 +1755,7 @@ def _get_completion_context(text: str, line: int, character: int, uri: str):
     if value_m and stmt is not None and not stmt.is_control_flow:
         cmd_tokens = stmt.command_key.split() if stmt.command_key else []
         resolved_cmd, _ = _schema.resolve_command_key(cmd_tokens)
-        if resolved_cmd is None and stmt.command_key:
+        if (resolved_cmd is None or _schema.is_product_command(resolved_cmd)) and stmt.command_key:
             macro_def = _lookup_macro_for_cmd(stmt.command_key, statements, stmt.line_start, uri)
             if macro_def is not None and isinstance(macro_def, MacroDefinition):
                 canonical = resolve_macro_argument_name(macro_def, value_m.group(1))
@@ -1716,8 +1774,9 @@ def _get_completion_context(text: str, line: int, character: int, uri: str):
     cmd_tokens = stmt.command_key.split() if stmt.command_key else []
     resolved_cmd, _ = _schema.resolve_command_key(cmd_tokens)
 
-    # Built-in command: JS provider handles it
-    if resolved_cmd is not None:
+    # Core built-in command: JS provider handles it.  Product commands are
+    # completed here, like macros.
+    if resolved_cmd is not None and not _schema.is_product_command(resolved_cmd):
         return None
 
     # --- 3. Determine if cursor is in the command-key region ---
@@ -1750,6 +1809,13 @@ def _get_completion_context(text: str, line: int, character: int, uri: str):
                     arg_prefix_from_key = full_key[len(cmd_key) + 1:].strip()
                     matched_macro = _lookup_macro_for_cmd(cmd_key, statements, stmt.line_start, uri)
                     break
+        if matched_macro is None and len(cmd_tokens) > 1:
+            # Product command followed by a partial argument name
+            # ('amachinery gear settings uni' -> key + partial 'uni').
+            head, _ = _schema.resolve_command_key(cmd_tokens[:-1])
+            if head is not None and _schema.is_product_command(head):
+                matched_macro = _product_macro_def(head)
+                arg_prefix_from_key = cmd_tokens[-1]
         if matched_macro is not None and arg_prefix_from_key:
             used_args = {a.name.lower() for a in stmt.arguments}
             used_args.discard(arg_prefix_from_key.lower())
@@ -1794,9 +1860,10 @@ def completion(params: types.CompletionParams):
     cursor is immediately after a '$' anywhere on the line — including after
     '=' and inside expressions like eval(...).
 
-    Built-in Adams commands are handled by the JS completion provider; this
-    handler returns results only for macro commands that are not in the schema,
-    EXCEPT for $param completions which work in all command contexts.
+    Core Adams commands are handled by the JS completion provider; this
+    handler returns results for macro commands and Adams product commands
+    (the schema's product layer), plus $param completions, which work in all
+    command contexts.
     """
     if _schema is None:
         return None
@@ -1940,7 +2007,13 @@ def completion(params: types.CompletionParams):
     items = []
 
     if kind == "command":
-        prefix = ctx[1].lower()
+        # Collapse whitespace runs so "amachinery  gear" still prefix-matches
+        # the single-spaced registry keys; keep a trailing space (it means the
+        # user finished the last keyword).
+        raw_prefix = ctx[1].lower()
+        prefix = " ".join(raw_prefix.split())
+        if raw_prefix[-1:].isspace() and prefix:
+            prefix += " "
 
         # Replace range: from start of typed text on this line to cursor
         replace_range = types.Range(
@@ -1966,6 +2039,21 @@ def completion(params: types.CompletionParams):
                         kind=types.CompletionItemKind.Function,
                         detail=os.path.basename(macro_def.source_file) if macro_def.source_file else None,
                         documentation=doc_content,
+                        text_edit=types.TextEdit(range=replace_range, new_text=cmd_key),
+                        filter_text=cmd_key,
+                    ))
+
+        # Adams product commands (Car, Machinery, ...).  Require at least the
+        # first keyword started so an empty line doesn't list thousands.
+        if _schema is not None and prefix.strip():
+            for cmd_key in sorted(_schema.product_commands()):
+                if cmd_key.startswith(prefix) and cmd_key not in seen:
+                    seen.add(cmd_key)
+                    product = _schema.get_product(cmd_key)
+                    items.append(types.CompletionItem(
+                        label=cmd_key,
+                        kind=types.CompletionItemKind.Function,
+                        detail=product,
                         text_edit=types.TextEdit(range=replace_range, new_text=cmd_key),
                         filter_text=cmd_key,
                     ))

@@ -8,6 +8,7 @@ Rules are collected in ALL_RULES at the bottom of this module.
 
 from .diagnostics import Diagnostic, Severity
 from .macros import MacroDefinition, resolve_macro_argument_name
+from .parser import command_key_end_column
 
 
 # ---------------------------------------------------------------------------
@@ -15,7 +16,14 @@ from .macros import MacroDefinition, resolve_macro_argument_name
 # ---------------------------------------------------------------------------
 
 def _canonical_key(stmt):
-    """Return the resolved command key if available, otherwise raw key."""
+    """Return the resolved command key if available, otherwise raw key.
+
+    Returns "" for a statement bound to a workspace macro (``_macro_def``):
+    its arguments belong to the macro, so schema argument rules must skip it
+    even when the same text is also a product-command key.
+    """
+    if getattr(stmt, "_macro_def", None) is not None:
+        return ""
     return stmt.resolved_command_key or stmt.command_key
 
 
@@ -243,14 +251,38 @@ def rule_unknown_command(statements, schema, symbols):
         if stmt.resolved_command_key:
             continue
 
-        # Exact match → no resolution needed
+        # Exact match → no resolution needed.  For a product command, a
+        # workspace macro with the same key wins (e.g. editing the Adams
+        # source tree itself, where the macro may be newer than the bundled
+        # product data), so argument checks use the macro's parameters.
         if schema.has_command(stmt.command_key):
+            if (
+                symbols.macro_registry is not None
+                and getattr(schema, "is_product_command", lambda _k: False)(stmt.command_key)
+            ):
+                macro_def = symbols.macro_registry.lookup_command(stmt.command_key)
+                if macro_def is not None:
+                    stmt._macro_def = macro_def
+                    continue
             stmt.resolved_command_key = stmt.command_key
             continue
 
         # Try abbreviation resolution
         tokens = stmt.command_key.split()
         resolved_key, error_index = schema.resolve_command_key(tokens)
+
+        # An exact workspace-macro match beats a product command that the
+        # same text only reaches by abbreviation (Adams prefers exact matches).
+        if (
+            resolved_key
+            and resolved_key != stmt.command_key
+            and symbols.macro_registry is not None
+            and getattr(schema, "is_product_command", lambda _k: False)(resolved_key)
+        ):
+            macro_def = symbols.macro_registry.lookup_command(stmt.command_key)
+            if macro_def is not None:
+                stmt._macro_def = macro_def
+                continue
 
         if resolved_key:
             stmt.resolved_command_key = resolved_key
@@ -282,8 +314,9 @@ def rule_unknown_command(statements, schema, symbols):
                 stmt._macro_def = macro_def
                 continue
 
-        # Report the problematic token position
-        col = sum(len(t) + 1 for t in tokens[:error_index]) if error_index else 0
+        # Report the problematic token position.  Use the token's own source
+        # position: command_key is whitespace-collapsed and may span '&'
+        # lines, so summing token lengths would drift.
         bad_token = tokens[error_index] if error_index is not None and error_index < len(tokens) else stmt.command_key
         message = f"Unknown command: '{stmt.command_key}'"
         if symbols.macro_registry is None and symbols.show_macro_hint:
@@ -292,11 +325,22 @@ def rule_unknown_command(statements, schema, symbols):
                 "'msc-adams.linter.scanWorkspaceMacros' to scan the workspace for macro definitions."
             )
         start_col = _stmt_start_col(stmt)
+        diag_line = stmt.line_start
+        if (
+            error_index is not None
+            and error_index < len(tokens)
+            and error_index < len(stmt.command_key_tokens)
+            and stmt.command_key_tokens[error_index][0] == tokens[error_index]
+        ):
+            _tok, diag_line, diag_col = stmt.command_key_tokens[error_index]
+        else:
+            col = sum(len(t) + 1 for t in tokens[:error_index]) if error_index else 0
+            diag_col = start_col + col
         diagnostics.append(Diagnostic(
-            line=stmt.line_start,
-            column=start_col + col,
-            end_line=stmt.line_start,
-            end_column=start_col + col + len(bad_token),
+            line=diag_line,
+            column=diag_col,
+            end_line=diag_line,
+            end_column=diag_col + len(bad_token),
             code="E001",
             message=message,
             severity=Severity.ERROR,
@@ -323,7 +367,7 @@ def _check_merged_commands(stmt, tokens, schema):
                 line=stmt.line_start,
                 column=start_col,
                 end_line=stmt.line_start,
-                end_column=start_col + len(stmt.command_key),
+                end_column=command_key_end_column(stmt),
                 code="W103",
                 message=(
                     f"Commands appear merged by trailing '&': "
@@ -565,7 +609,7 @@ def rule_missing_required(statements, schema, symbols):
                 line=stmt.line_start,
                 column=start_col,
                 end_line=stmt.line_start,
-                end_column=start_col + len(stmt.command_key),
+                end_column=command_key_end_column(stmt),
                 code=code,
                 message=msg,
                 severity=sev,

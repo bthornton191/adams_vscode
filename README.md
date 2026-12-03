@@ -179,7 +179,10 @@ Diagnostic codes include:
 | I202 | Info | Hardcoded Adams ID reference |
 
 ### Macro Scanning
-Enable `msc-adams.linter.scanWorkspaceMacros` to let the linter discover user-defined macro files
+Commands added by Adams products (Adams Car, Adams Machinery, Gear AT, Bearing AT, ...) are
+built in: the linter recognises them like native Adams View commands without any setup.
+
+Enable `msc-adams.linter.scanWorkspaceMacros` to let the linter discover your own macro files
 (`.mac` by default) in the workspace. Once scanned, user-defined macros are recognised as valid
 commands and their declared parameters are validated when the macro is called.
 

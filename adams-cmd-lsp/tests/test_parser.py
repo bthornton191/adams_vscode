@@ -804,3 +804,39 @@ def test_parse_property_assignment_not_fired_on_continuation():
     assert len(stmts) == 1
     assert not stmts[0].is_property_assignment
     assert stmts[0].command_key == "marker create"
+
+
+# ---------------------------------------------------------------------------
+# Whitespace runs inside the command key
+# ---------------------------------------------------------------------------
+
+def test_command_key_collapses_double_space():
+    """Adams accepts any whitespace run between keywords; the key is single-spaced."""
+    stmts = [s for s in parse("amachinery gear adv_3d element  tool file_info file_name=x\n") if not s.is_blank]
+    assert stmts[0].command_key == "amachinery gear adv_3d element tool file_info"
+
+
+def test_command_key_collapses_tabs():
+    stmts = [s for s in parse("cdm\twear part_name=p\n") if not s.is_blank]
+    assert stmts[0].command_key == "cdm wear"
+
+
+def test_command_key_collapses_whitespace_across_continuation():
+    text = "amachinery gear &\n   adv_3d element  tool file_info &\n   file_name=x\n"
+    stmts = [s for s in parse(text) if not s.is_blank]
+    assert stmts[0].command_key == "amachinery gear adv_3d element tool file_info"
+
+
+def test_command_key_end_column_uses_source_span():
+    """command_key_end_column covers the key as written, extra spaces included."""
+    from adams_cmd_lsp.parser import command_key_end_column
+    line = "   cdm  wear part_name=p"
+    stmt = [s for s in parse(line + "\n") if not s.is_blank][0]
+    assert command_key_end_column(stmt) == line.index("wear") + len("wear")
+
+
+def test_command_key_end_column_stops_at_first_line():
+    """For a key split by '&', the end column is on the statement's first line."""
+    from adams_cmd_lsp.parser import command_key_end_column
+    stmt = [s for s in parse("cdm  wear &\n   extra_kw arg=1\n") if not s.is_blank][0]
+    assert command_key_end_column(stmt) == len("cdm  wear")

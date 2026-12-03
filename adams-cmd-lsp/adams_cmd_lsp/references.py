@@ -15,7 +15,8 @@ import os
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 
-from .parser import parse
+from .macros import normalize_command_key
+from .parser import parse, command_key_end_column
 
 
 # ---------------------------------------------------------------------------
@@ -29,7 +30,7 @@ class MacroReference:
     All positions are 0-based and refer to the physical line where the
     command token starts (i.e. ``statement.line_start``).
     """
-    command_key: str   # normalized (lower-cased) command key as written
+    command_key: str   # normalized (lower-cased, single-spaced) command key
     line: int          # 0-based line number of the first token
     column: int        # 0-based column of the first character of the command
     end_column: int    # 0-based column one past the last character
@@ -91,9 +92,10 @@ class MacroIndex:
     def get_references(self, command_key: str) -> List[Tuple[str, MacroReference]]:
         """Return all (file_path, MacroReference) pairs for *command_key*.
 
-        Matching is exact (after lower-casing the query).
+        Matching is exact after lower-casing and collapsing whitespace runs
+        in the query.
         """
-        key = command_key.lower()
+        key = normalize_command_key(command_key)
         file_paths = self._files_by_command.get(key, set())
         result = []
         for path in file_paths:
@@ -190,17 +192,30 @@ def index_file_text(
         tokens = stmt.command_key.split()
         resolved_key, _err = schema.resolve_command_key(tokens)
         if resolved_key is not None:
-            # Known built-in command — not a macro reference
+            if not getattr(schema, "is_product_command", lambda _k: False)(resolved_key):
+                # Core built-in command — not a macro reference
+                continue
+            # Adams product command: product commands are macros in Adams, so
+            # they are indexed for Find All References, under the canonical
+            # key so abbreviated calls are found too.
+            references.append(MacroReference(
+                command_key=resolved_key,
+                line=stmt.line_start,
+                column=0,
+                end_column=command_key_end_column(stmt),
+            ))
             continue
 
         # Unresolved command: record it as a potential macro invocation.
         # Column is always 0 because Adams CMD commands start at column 0.
-        # end_column spans the length of the full command_key text.
+        # end_column is the end of the command key as written on the first
+        # line (command_key itself is whitespace-collapsed, so its length can
+        # be shorter than the source span).
         references.append(MacroReference(
-            command_key=stmt.command_key.lower(),
+            command_key=normalize_command_key(stmt.command_key),
             line=stmt.line_start,
             column=0,
-            end_column=len(stmt.command_key),
+            end_column=command_key_end_column(stmt),
         ))
 
     return references

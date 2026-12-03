@@ -5522,3 +5522,113 @@ def test_repeated_identical_ude_paths_does_not_rescan(tmp_path, monkeypatch, sca
     assert srv.wait_for_workspace_scan(timeout=10)
     srv.did_change_configuration(_cfg(udePaths=["ud/*.cmd"], showMacroHint=False))
     assert len(calls) == 1
+
+
+def test_get_command_key_at_position_registry_macro_extra_whitespace(tmp_path):
+    """A double-spaced macro call resolves to the macro; the range spans the source text."""
+    from adams_cmd_lsp.macros import MacroRegistry, MacroDefinition
+    reg = MacroRegistry()
+    reg.register(MacroDefinition(command="cdm wear", parameters={}, source_file=str(tmp_path / "w.mac")))
+    srv._schema = Schema.load()
+    srv._macro_registry = reg
+    text = "  cdm   wear part_name=p1\n"
+    result = srv._get_command_key_at_position(text, 0, "file:///test.cmd")
+    assert result is not None
+    origin, key, _macro_def, origin_range = result
+    assert origin == "registry"
+    assert key == "cdm wear"
+    assert origin_range == (0, 2, len("  cdm   wear"))
+
+
+# ---------------------------------------------------------------------------
+# Adams product commands (schema product layer)
+# ---------------------------------------------------------------------------
+
+def _product_schema():
+    from adams_cmd_lsp.schema import build_command_tree
+    core = Schema.load(product_path=False)
+    data = {"commands": dict(core._core_commands), "command_tree": core._tree}
+    products = {"commands": {
+        "amachinery gear settings": {"product": "Adams Machinery", "args": {
+            "units": {"type": "string", "macro_type": "list(mm,m)", "default": "mm", "min_prefix": 1},
+            "precision": {"type": "integer", "macro_type": "integer", "min_prefix": 1},
+        }},
+    }}
+    assert build_command_tree  # imported for symmetry with the schema module
+    return Schema(data, products)
+
+
+def test_get_command_key_at_position_product_command():
+    srv._schema = _product_schema()
+    srv._macro_registry = None
+    result = srv._get_command_key_at_position("am gear set units=mm\n", 0, "file:///t.cmd")
+    assert result is not None
+    origin, key, macro_def, origin_range = result
+    assert origin == "product"
+    assert key == "amachinery gear settings"
+    assert set(macro_def.parameters) == {"units", "precision"}
+    assert origin_range == (0, 0, len("am gear set"))
+
+
+def test_get_command_key_at_position_product_prefers_workspace_macro():
+    from adams_cmd_lsp.macros import MacroRegistry, MacroDefinition
+    reg = MacroRegistry()
+    reg.register(MacroDefinition(command="amachinery gear settings", parameters={}, source_file="/src/s.cmd"))
+    srv._schema = _product_schema()
+    srv._macro_registry = reg
+    origin, key, macro_def, _ = srv._get_command_key_at_position(
+        "amachinery gear settings\n", 0, "file:///t.cmd")
+    assert origin == "registry"
+    assert macro_def.source_file == "/src/s.cmd"
+
+
+def test_hover_product_command(monkeypatch):
+    uri = "file:///test.cmd"
+    monkeypatch.setattr(srv, "server", _make_mock_doc("amachinery gear settings units=mm\n", uri))
+    srv._schema = _product_schema()
+    srv._macro_registry = None
+    result = srv.hover(types.HoverParams(
+        text_document=types.TextDocumentIdentifier(uri=uri),
+        position=types.Position(line=0, character=2),
+    ))
+    assert result is not None
+    assert "# amachinery gear settings" in result.contents.value
+    assert "Adams Machinery command" in result.contents.value
+    assert "`units`" in result.contents.value
+
+
+def test_goto_definition_product_command_without_source_returns_none(monkeypatch):
+    uri = "file:///test.cmd"
+    monkeypatch.setattr(srv, "server", _make_mock_doc("amachinery gear settings\n", uri))
+    srv._schema = _product_schema()
+    srv._macro_registry = None
+    result = srv.goto_definition(types.DefinitionParams(
+        text_document=types.TextDocumentIdentifier(uri=uri),
+        position=types.Position(line=0, character=2),
+    ))
+    assert not result
+
+
+def test_hover_core_command_still_returns_none(monkeypatch):
+    uri = "file:///test.cmd"
+    monkeypatch.setattr(srv, "server", _make_mock_doc("marker create marker_name=.m.p.mk\n", uri))
+    srv._schema = _product_schema()
+    srv._macro_registry = None
+    result = srv.hover(types.HoverParams(
+        text_document=types.TextDocumentIdentifier(uri=uri),
+        position=types.Position(line=0, character=2),
+    ))
+    assert result is None
+
+
+def test_product_macro_def_cache_is_per_schema():
+    """Two schemas defining the same product key with different args don't share a cached view."""
+    core = Schema.load(product_path=False)
+    data = {"commands": dict(core._core_commands), "command_tree": core._tree}
+    a = Schema(data, {"commands": {"foo bar": {"product": "Adams Car", "args": {"x": {"type": "string"}}}}})
+    b = Schema(data, {"commands": {"foo bar": {"product": "Adams Car", "args": {"y": {"type": "string"}}}}})
+    srv._macro_registry = None
+    srv._schema = a
+    assert set(srv._product_macro_def("foo bar").parameters) == {"x"}
+    srv._schema = b
+    assert set(srv._product_macro_def("foo bar").parameters) == {"y"}
