@@ -21,7 +21,7 @@ from urllib.parse import urlparse, unquote, quote
 from pygls.lsp.server import LanguageServer
 from lsprotocol import types
 
-from .linter import lint_text
+from .linter import lint_text, _SEVERITY_ORDER
 from .parser import parse as _parse_cmd, _find_comment_start
 from .schema import Schema
 from .diagnostics import Severity
@@ -91,6 +91,7 @@ _ude_registry = None
 _ude_patterns = DEFAULT_UDE_PATTERNS
 _ude_ignore_patterns: list = []
 _macro_show_hint: bool = True
+_min_severity: str = "info"       # minimum diagnostic severity published (msc-adams.linter.severity)
 _workspace_roots: list = []
 _index_cmd_extensions = {".cmd", ".mac"}
 
@@ -567,7 +568,7 @@ def _resolve_segment_at_cursor(name: str, val_start: int, character: int):
 
     # Map each segment to its absolute document column range.
     # norm_offset is the offset of norm[0] in the document.
-    norm_offset = val_start - (0 if name.startswith('.') else 0)
+    norm_offset = val_start - (0 if name.startswith('.') else 0)  # noqa: F841 (pre-existing, unused)
     # name starts at val_start; if name had a leading '.', norm == name.
     # if name did not have a leading '.', norm has one extra char at front.
     extra = 0 if name.startswith('.') else 1
@@ -676,6 +677,7 @@ def _validate_document(uri, text):
             macro_registry=_macro_registry if _scan_workspace_macros else None,
             show_macro_hint=_macro_show_hint,
             ude_registry=_ude_registry if _scan_workspace_macros else None,
+            min_severity=_min_severity,
         )
     except Exception as exc:  # noqa: BLE001
         # Never let a lint crash kill the server
@@ -1084,7 +1086,7 @@ def _refresh_object_index_for_file(uri: str, text: str) -> None:
 
 def main():
     """Entry point for the adams-cmd-lsp LSP server."""
-    global _schema, _macro_registry, _macro_patterns, _macro_ignore_patterns, _scan_workspace_macros, _macro_show_hint, _workspace_roots, _macro_index, _object_index, _doc_cache, _ude_registry, _ude_patterns, _ude_ignore_patterns, _background_scans  # noqa: PLW0603
+    global _schema, _macro_registry, _macro_patterns, _macro_ignore_patterns, _scan_workspace_macros, _macro_show_hint, _workspace_roots, _macro_index, _object_index, _doc_cache, _ude_registry, _ude_patterns, _ude_ignore_patterns, _background_scans, _min_severity  # noqa: PLW0603
 
     parser = argparse.ArgumentParser(
         prog="adams-cmd-lsp",
@@ -1135,6 +1137,12 @@ def main():
             "when no macro registry is active (default: on)"
         ),
     )
+    parser.add_argument(
+        "--severity",
+        choices=sorted(_SEVERITY_ORDER, key=_SEVERITY_ORDER.get),
+        default="info",
+        help="Minimum diagnostic severity to publish (default: info = everything)",
+    )
     # vscode-languageclient passes --stdio automatically; accept and ignore it.
     parser.add_argument(
         "--ude-paths",
@@ -1162,6 +1170,7 @@ def main():
     _macro_ignore_patterns = args.macro_ignore_paths or []
     _scan_workspace_macros = args.scan_workspace_macros
     _macro_show_hint = args.show_macro_hint
+    _min_severity = args.severity
     _ude_patterns = args.ude_paths if args.ude_paths else DEFAULT_UDE_PATTERNS
     _ude_ignore_patterns = args.ude_ignore_paths or []
     _background_scans = True  # never block requests on the startup workspace scan
@@ -2430,7 +2439,8 @@ def did_change_configuration(params: types.DidChangeConfigurationParams):
         {"msc-adams": {"linter": {"scanWorkspaceMacros": true, ...}}}
     All keys are optional — guard against missing keys throughout.
     """
-    global _scan_workspace_macros, _macro_patterns, _macro_ignore_patterns, _macro_show_hint  # noqa: PLW0603
+    global _scan_workspace_macros, _macro_patterns, _macro_ignore_patterns, _macro_show_hint, _min_severity  # noqa: PLW0603
+    global _ude_patterns, _ude_ignore_patterns  # noqa: PLW0603
 
     raw = params.settings or {}
     linter_cfg = {}
@@ -2443,6 +2453,8 @@ def did_change_configuration(params: types.DidChangeConfigurationParams):
     old_scan = _scan_workspace_macros
     old_patterns = list(_macro_patterns)
     old_ignore = list(_macro_ignore_patterns)
+    old_ude_patterns = list(_ude_patterns)
+    old_ude_ignore = list(_ude_ignore_patterns)
 
     if "scanWorkspaceMacros" in linter_cfg:
         _scan_workspace_macros = bool(linter_cfg["scanWorkspaceMacros"])
@@ -2454,20 +2466,54 @@ def did_change_configuration(params: types.DidChangeConfigurationParams):
         ignore = linter_cfg["macroIgnorePaths"]
         if isinstance(ignore, list):
             _macro_ignore_patterns = ignore
+    if "udePaths" in linter_cfg:
+        ude_paths = linter_cfg["udePaths"]
+        if isinstance(ude_paths, list):
+            # Empty list falls back to the defaults, as main() does for --ude-paths.
+            _ude_patterns = ude_paths if ude_paths else list(DEFAULT_UDE_PATTERNS)
+    if "udeIgnorePaths" in linter_cfg:
+        ude_ignore = linter_cfg["udeIgnorePaths"]
+        if isinstance(ude_ignore, list):
+            _ude_ignore_patterns = ude_ignore
     if "showMacroHint" in linter_cfg:
         _macro_show_hint = bool(linter_cfg["showMacroHint"])
+    severity = linter_cfg.get("severity")
+    if isinstance(severity, str) and severity in _SEVERITY_ORDER:
+        _min_severity = severity  # invalid values are ignored
 
-    # Re-scan workspace macros if scanning was enabled or patterns changed
-    scan_changed = _scan_workspace_macros and (
-        not old_scan
-        or _macro_patterns != old_patterns
-        or _macro_ignore_patterns != old_ignore
+    scan_on = _scan_workspace_macros
+    newly_on = scan_on and not old_scan
+    macro_patterns_changed = _macro_patterns != old_patterns
+    macro_ignore_changed = _macro_ignore_patterns != old_ignore
+    ude_patterns_changed = _ude_patterns != old_ude_patterns
+    ude_ignore_changed = _ude_ignore_patterns != old_ude_ignore
+    # The reference index honours both ignore lists, whether or not scanning is on.
+    index_stale = macro_ignore_changed or ude_ignore_changed
+
+    # linter.macroPaths is a restart key in the VS Code client (its file
+    # watchers are built from it when the client is created), so the client is
+    # about to stop this server and start one that scans with every current
+    # setting. A rescan here would run on a server that is going away: skip it.
+    restart_pending = macro_patterns_changed
+    rescan_registries = scan_on and (
+        newly_on or macro_ignore_changed or ude_patterns_changed or ude_ignore_changed
     )
-    if scan_changed and _macro_registry is not None and _workspace_roots:
+    if (
+        not restart_pending
+        and (rescan_registries or index_stale)
+        and _macro_registry is not None
+        and _workspace_roots
+    ):
         # Serialized with any running scan; re-lints open documents when done.
-        # When scanning was off until now, startup skipped the UDE scan too.
+        # replace=True: narrowing a pattern/ignore must remove definitions.
+        # UDEs are rescanned when scanning was just enabled (startup skipped
+        # them) or when their own patterns/ignores changed.
         _start_workspace_scan(
-            list(_workspace_roots), build_index=False, scan_udes=not old_scan, log_results=False
+            list(_workspace_roots),
+            build_index=index_stale,
+            scan_udes=newly_on or ude_patterns_changed or ude_ignore_changed,
+            log_results=False,
+            replace=True,
         )
 
     # Re-lint all open documents so diagnostics reflect the updated settings
@@ -2624,12 +2670,16 @@ def _log(message_type, message):
 
 
 def _start_workspace_scan(workspace_paths, build_index=True, scan_macros=True,
-                          scan_udes=True, log_results=True):
+                          scan_udes=True, log_results=True, replace=False):
     """Scan *workspace_paths*: reference index, then macro and UDE registries.
 
     Scans are serialized by ``_scan_lock`` (a rescan waits for a running one).
     With ``_background_scans`` the work runs on a daemon thread and this
     returns at once; use :func:`wait_for_workspace_scan` to join it.
+
+    With *replace* the scan results replace the live registries (and index)
+    instead of being merged into them, so definitions the current patterns and
+    ignores no longer cover disappear; only open buffers are re-applied on top.
     """
     paths = list(workspace_paths)
 
@@ -2640,7 +2690,9 @@ def _start_workspace_scan(workspace_paths, build_index=True, scan_macros=True,
                 _scan_dirty = {}
                 _scan_generation += 1
             try:
-                _run_workspace_scan(paths, build_index, scan_macros, scan_udes, log_results)
+                _run_workspace_scan(
+                    paths, build_index, scan_macros, scan_udes, log_results, replace
+                )
             except Exception as exc:  # noqa: BLE001 — never let a scan kill the server
                 try:
                     _log(types.MessageType.Warning, f"Adams workspace scan failed: {exc}")
@@ -2721,7 +2773,8 @@ def _norm_path(path):
     return os.path.normcase(os.path.normpath(os.path.abspath(path)))
 
 
-def _run_workspace_scan(workspace_paths, build_index, scan_macros, scan_udes, log_results):
+def _run_workspace_scan(workspace_paths, build_index, scan_macros, scan_udes, log_results,
+                        replace=False):
     """Body of a workspace scan (runs on the scan thread when backgrounded).
 
     The macro/UDE registries are scanned and installed first (cheap, and an
@@ -2729,12 +2782,15 @@ def _run_workspace_scan(workspace_paths, build_index, scan_macros, scan_udes, lo
     index is built and swapped in as a second step.
     """
     if scan_macros and _scan_workspace_macros and _macro_registry is not None:
-        _scan_registries(workspace_paths, scan_udes, log_results)
+        _scan_registries(workspace_paths, scan_udes, log_results, replace)
     if build_index:
-        _build_index_for_workspace(workspace_paths)
+        if replace:
+            _build_index_for_workspace(workspace_paths, replace=True)
+        else:
+            _build_index_for_workspace(workspace_paths)
 
 
-def _scan_registries(workspace_paths, scan_udes, log_results):
+def _scan_registries(workspace_paths, scan_udes, log_results, replace=False):
     macro_patterns = list(_macro_patterns)
     macro_ignore = list(_macro_ignore_patterns) or None
     ude_patterns = list(_ude_patterns)
@@ -2755,10 +2811,10 @@ def _scan_registries(workspace_paths, scan_udes, log_results):
             )
         except Exception as exc:  # noqa: BLE001
             _log(types.MessageType.Warning, f"Adams UDE scan failed: {exc}")
-    _run_on_main(lambda: _install_scan_results(new_macros, new_udes, log_results))
+    _run_on_main(lambda: _install_scan_results(new_macros, new_udes, log_results, replace))
 
 
-def _install_scan_results(new_macros, new_udes, log_results):
+def _install_scan_results(new_macros, new_udes, log_results, replace=False):
     """Swap freshly scanned registries in (on the loop thread) and re-lint.
 
     Entries already in the live registries for commands/definitions the scan did
@@ -2766,18 +2822,23 @@ def _install_scan_results(new_macros, new_udes, log_results):
     are carried over; open documents are then re-applied so buffers win over
     disk, and every open document is re-validated so diagnostics produced
     against the incomplete registry (false E001s) are corrected.
+
+    With *replace* nothing is carried over: the scan result is authoritative
+    for what the current patterns/ignores cover (a removed path or a new
+    ignore must drop its definitions). Open buffers are still re-applied below,
+    and only if they match the current patterns.
     """
     global _macro_registry, _ude_registry  # noqa: PLW0603
     dirty = _scan_dirty_paths()
     live = _macro_registry
-    if live is not None:
+    if live is not None and not replace:
         for key, macro_def in list(live.items()):
             if not new_macros.has_command(key):
                 new_macros.register(macro_def)
     _macro_registry = new_macros
     if new_udes is not None:
         live_udes = _ude_registry
-        if live_udes is not None:
+        if live_udes is not None and not replace:
             for key, ude_def in list(live_udes.items()):
                 if key not in new_udes._definitions:
                     new_udes.register(ude_def)
@@ -2862,7 +2923,7 @@ def _log_scan_results():
             )
 
 
-def _build_index_for_workspace(workspace_paths):
+def _build_index_for_workspace(workspace_paths, replace=False):
     """Walk *workspace_paths* and index all .cmd/.mac files.
 
     Populates both _macro_index (macro invocations for Find References) and
@@ -2870,7 +2931,9 @@ def _build_index_for_workspace(workspace_paths):
     and Find All References on Adams objects). Both are built into fresh
     objects (safe to run off the loop thread) and swapped in on the loop
     thread; entries the live indexes hold for files the walk did not cover
-    (e.g. documents opened outside the workspace) are carried over.
+    (e.g. documents opened outside the workspace) are carried over, unless
+    *replace* (an ignore list changed): then only the walk and open buffers
+    count, so files that are now ignored drop out.
     """
     schema = _schema
     if schema is None:
@@ -2903,8 +2966,9 @@ def _build_index_for_workspace(workspace_paths):
 
     def _swap():
         global _macro_index, _object_index  # noqa: PLW0603
-        new_macro_index.absorb_missing_files(_macro_index)
-        new_object_index.absorb_missing_files(_object_index)
+        if not replace:
+            new_macro_index.absorb_missing_files(_macro_index)
+            new_object_index.absorb_missing_files(_object_index)
         _macro_index = new_macro_index
         _object_index = new_object_index
         # Files changed/deleted while the walk ran: re-sync from disk.

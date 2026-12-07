@@ -35,6 +35,8 @@
 - [Known Issues](#known-issues)
   - [Attaching the Debugger to Adams View does not work in version 2023](#attaching-the-debugger-to-adams-view-does-not-work-in-version-2023)
   - [Equal Sign In A String On A Continuation Line](#equal-sign-in-a-string-on-a-continuation-line)
+- [Contributing](#contributing)
+  - [Running the Adams suite](#running-the-adams-suite)
 - [Support](#support)
 
 # Features
@@ -200,6 +202,8 @@ and their parameters.
 This extension contributes the following settings:
   * `msc-adams.adamsLaunchCommand`: Path to the mdi.bat file in your Adams installation.
   * `msc-adams.aviewPortNumber`: Port number for connecting to Adams View (default: `5002`).
+  * `msc-adams.aviewTimeoutSeconds`: Seconds to wait for Adams View to answer a query before giving up (default: `5`).
+  * `msc-adams.aviewRunTimeoutSeconds`: Seconds Run Selection / Run File wait for Adams View to finish running a command or script before giving up (default: `0` = wait indefinitely). Adams View only answers after the script has finished, so any limit also caps how long a script may run.
   * `msc-adams.debugOptions`: Options passed to the Python debugger (e.g. `justMyCode`, `subProcess`).
   * `msc-adams.solver.userLib`: Path to the user subroutine DLL for "Debug in Adams Solver". Leave empty to auto-detect a debug-built DLL (`.dll` with a matching `.pdb`) next to the `.acf`.
   * `msc-adams.showDebuggerWarning`: Show a warning when attaching the debugger to Adams View 2023+.
@@ -227,7 +231,7 @@ This extension contributes the following settings:
   * `msc-adams.linter.udeIgnorePaths`: Glob patterns for files or folders to exclude from UDE
     definition scanning. Defaults to `[]`.
   * `msc-adams.linter.enabled`: Enable or disable the CMD linter. Defaults to `true`.
-  * `msc-adams.linter.pythonPath`: Path to the Python interpreter used to run the linter server. Leave empty to use the workspace Python.
+  * `msc-adams.linter.pythonPath`: Path to the Python interpreter used to run the linter server. Leave empty to follow the Python extension: the server uses, in order, this setting, the environment selected in the Python extension (switching it restarts the server), `python.defaultInterpreterPath`, then `python` from `PATH`. The server needs **Python 3.11 or newer**; a selected environment older than 3.11 is skipped (the reason is logged to the *MSC Adams* output channel) and the next entry is used.
   * `msc-adams.linter.severity`: Minimum diagnostic severity to report (`"error"`, `"warning"`, or `"info"`). Defaults to `"info"`.
 
 </details>
@@ -312,6 +316,8 @@ a user defined value. The default is `.mdi`. This is useful when the macro uses 
 - [MSC Adams](https://www.cadence.com/en_US/home/tools/msc-software/adams.html)
 - *(Optional, for "Debug in Adams Solver" only)* the [C/C++ extension (`ms-vscode.cpptools`)](https://marketplace.visualstudio.com/items?itemName=ms-vscode.cpptools). You will be prompted to install it on first use if it is missing.
 
+**Open VSX (VSCodium, Cursor, etc.):** the build published to [Open VSX](https://open-vsx.org/extension/savvyanalyst/msc-adams) does not install Pylance, which is not hosted on Open VSX. Full Adams Python IntelliSense through the bundled stubs needs Pylance; in other editors you get whatever your Python language server provides.
+
 # Known Issues
 
 <details>
@@ -326,6 +332,12 @@ The debugger appears to attach but fails to stop at break points.
 > `var set var=.mdi.tmp_int int=(eval(run_python_code("import threading")))` to aviewAS.cmd.
 
 
+## Attaching the Debugger to Adams View on Linux may need ptrace permission and gdb
+*Debug Python Script in Adams* finds `aview.exe` on Linux, but debugpy attaches by PID using `gdb` and `ptrace`. The attach can fail if `gdb` is not installed or if `/proc/sys/kernel/yama/ptrace_scope` is `1` or higher (the default on Ubuntu and other distributions; RHEL 9 defaults to `0`).
+
+> **Tip:** Install `gdb`. If `ptrace_scope` is not `0`, run `sudo sysctl -w kernel.yama.ptrace_scope=0` (resets on reboot) or grant the capability to the debugger. Attaching to a process owned by another user also needs root.
+
+
 ## Equal Sign In A String On A Continuation Line
 An equal sign in a string on a continuation line (i.e. a line following `&`) breaks syntax 
 highlighting for the rest of the file.
@@ -335,6 +347,30 @@ highlighting for the rest of the file.
 ![Animation of issue when an equal sign is in a string on a continuation line](https://github.com/bthornton191/adams_vscode/raw/HEAD/doc/issue_equal_in_continuation_line.gif)
 
 </details>
+
+# Telemetry
+
+The extension sends anonymous usage and error events to help prioritise work. No file paths, file
+contents, command text, user names or machine names are sent. Reporting follows VS Code's
+`telemetry.telemetryLevel` setting; set it to `off` to disable it. See
+[docs/telemetry.md](https://github.com/bthornton191/adams_vscode/blob/HEAD/docs/telemetry.md) for
+every event, what it contains and when it fires.
+
+# Contributing
+
+## Running the Adams suite
+
+`npm run test:unit` needs no Adams install. `npm test` runs every suite in a real VS Code extension host and first launches Adams View in `test/working_directory` (set `ADAMS_TEST_LAUNCH_COMMAND` to an `mdi.bat`, or `ADAMS_LAUNCH_COMMAND`).
+
+**Only one checkout can run the Adams suite at a time.** Adams View's command server listens on port 5002 (one suite also uses 5003), and only one Adams can own a port. If another checkout (or your own Adams View) already holds 5002, the run stops during setup, within seconds, with:
+
+```
+Port 5002 is held by an Adams View running in <other cwd>; stop it or wait for that run to finish, then re-run.
+```
+
+The fixture never kills an Adams View outside its own `test/working_directory`. Wait for the other run to finish or close that Adams View yourself, then re-run. The same error appears if, after launching, the server on the port turns out not to be the Adams that was just started.
+
+If a run was interrupted while the `aviewPortNumber` suite was active, a stale `msc-adams.aviewPortNumber` may be left in `test/.vscode/settings.json` (gitignored). The next run removes it at setup and logs that it did.
 
 # Support
 Submit issues to https://github.com/bthornton191/adams_vscode/issues

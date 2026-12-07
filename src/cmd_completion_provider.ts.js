@@ -1,4 +1,5 @@
 const vscode = require("vscode");
+const { COMPLETION_ACCEPTED_COMMAND } = require("./completion_accepted.ts.js");
 
 /**
  * Match a single token against a node's children, honouring min_prefix and
@@ -56,11 +57,23 @@ function resolve_command_key(tokens, command_tree, commands) {
 }
 
 /**
+ * Internal command run by VS Code after the user accepts a completion item.
+ * It counts the acceptance, then runs the follow-up the item used to carry
+ * directly (see completion_accepted.ts.js). Only the item kind is passed,
+ * never the accepted text.
+ *
+ * @param {"function"|"argument"|"command"} kind
+ */
+function accepted_command(kind) {
+    return { command: COMPLETION_ACCEPTED_COMMAND, title: "", arguments: [kind] };
+}
+
+/**
  * @param {Map<string, string>} function_names
  * @param {Object} commands         command → string[]              (structured.json)
  * @param {Object} arg_options      command → {argName: string[]}   (argument_options.json)
  * @param {Map<string, string>} command_docs  command → markdown doc string
- * @param {object|null} reporter
+ * @param {object|null} session  per-session telemetry aggregator (telemetry_session.ts.js)
  * @param {Object|null} command_tree  command_schema.json "command_tree" (enables abbreviation resolution)
  * @returns {vscode.CompletionItemProvider}
  */
@@ -69,7 +82,7 @@ function cmd_completion_provider(
     commands,
     arg_options = {},
     command_docs = new Map(),
-    reporter = null,
+    session = null,
     command_tree = null,
 ) {
     return {
@@ -99,12 +112,12 @@ function cmd_completion_provider(
             // argument name being typed (e.g. "marker create m" → key="marker create", partial="m").
             let resolved_command_key = command_key;
             let partial_arg = "";
-            if (!commands.hasOwnProperty(command_key)) {
+            if (!Object.prototype.hasOwnProperty.call(commands, command_key)) {
                 const last_space = command_key.lastIndexOf(" ");
                 if (last_space !== -1) {
                     const candidate_key = command_key.slice(0, last_space).trimEnd();
                     const candidate_token = command_key.slice(last_space + 1).trimStart();
-                    if (!candidate_token.includes("=") && commands.hasOwnProperty(candidate_key)) {
+                    if (!candidate_token.includes("=") && Object.prototype.hasOwnProperty.call(commands, candidate_key)) {
                         resolved_command_key = candidate_key;
                         partial_arg = candidate_token.toLowerCase();
                     }
@@ -114,7 +127,7 @@ function cmd_completion_provider(
             // If still unresolved, try abbreviation-aware resolution via command_tree.
             // This handles cases like "force create element translational_spring_damper"
             // where "element" is an abbreviation of "element_like" in structured.json.
-            if (command_tree && !commands.hasOwnProperty(resolved_command_key)) {
+            if (command_tree && !Object.prototype.hasOwnProperty.call(commands, resolved_command_key)) {
                 const tokens = command_key.trim().split(/\s+/);
                 // Try the full token set as a complete command key
                 const full_resolved = resolve_command_key(tokens, command_tree, commands);
@@ -156,7 +169,7 @@ function cmd_completion_provider(
             );
             const typing_arg_value = /(\w+)=(\w*)$/.test(current_line) || paren_depth > 0;
             const in_arg_name_context =
-                commands.hasOwnProperty(resolved_command_key) && !typing_arg_value;
+                Object.prototype.hasOwnProperty.call(commands, resolved_command_key) && !typing_arg_value;
 
             // Functions
             if (!in_arg_name_context) {
@@ -164,7 +177,7 @@ function cmd_completion_provider(
                     if (name.startsWith(word)) {
                         let completion = new vscode.CompletionItem(name);
                         completion.kind = vscode.CompletionItemKind.Function;
-                        completion.command = { command: "editor.action.showHover" };
+                        completion.command = accepted_command("function");
                         completion.documentation = new vscode.MarkdownString(doc);
                         completions.push(completion);
                     }
@@ -173,7 +186,7 @@ function cmd_completion_provider(
 
             // Arguments
             // If the resolved command key matches a command, we are in the arguments section
-            if (commands.hasOwnProperty(resolved_command_key)) {
+            if (Object.prototype.hasOwnProperty.call(commands, resolved_command_key)) {
                 // Collect argument names already used across all continuation lines
                 const used_args = new Set();
                 for (const m of full_text.matchAll(/(\w+)\s*=/g)) {
@@ -181,12 +194,14 @@ function cmd_completion_provider(
                 }
 
                 // Get the indentation
+                let indent_type;
                 if (vscode.workspace.getConfiguration("editor").get("insertSpaces")) {
                     let n_spaces = vscode.workspace.getConfiguration("editor").get("tabSize");
-                    var indent_type = " ".repeat(n_spaces);
+                    indent_type = " ".repeat(n_spaces);
                 } else {
-                    var indent_type = "\t";
+                    indent_type = "\t";
                 }
+                // eslint-disable-next-line no-unused-vars -- pre-existing dead value; not removed in the tooling card
                 var indent = indent_type.repeat(get_indent_level(current_line, indent_type) + 1);
 
                 const cmd_doc = command_docs.get(resolved_command_key);
@@ -201,6 +216,7 @@ function cmd_completion_provider(
                     }
                     let completion = new vscode.CompletionItem(label + "=");
                     completion.kind = vscode.CompletionItemKind.Field;
+                    completion.command = accepted_command("argument");
                     if (partial_arg) {
                         // Set filterText without leading space so VS Code matches the typed word
                         completion.filterText = arg + "=";
@@ -216,7 +232,7 @@ function cmd_completion_provider(
             // Detect when the cursor is right after `arg_name=` or `arg_name=partial`
             // Pattern: some text ending in  word= or word=partial  (no space after =)
             const arg_value_match = current_line.match(/(\w+)=(\w*)$/);
-            if (arg_value_match && commands.hasOwnProperty(resolved_command_key)) {
+            if (arg_value_match && Object.prototype.hasOwnProperty.call(commands, resolved_command_key)) {
                 const arg_name = arg_value_match[1];
                 const partial = arg_value_match[2].toLowerCase();
                 const cmd_options = (arg_options || {})[resolved_command_key];
@@ -237,6 +253,7 @@ function cmd_completion_provider(
             }
 
             if (!on_continuation) {
+                // eslint-disable-next-line no-unused-vars -- pre-existing unused destructured value
                 for (let [command, args] of Object.entries(commands)) {
                     if (
                         command.startsWith(current_line.trim()) &&
@@ -247,10 +264,7 @@ function cmd_completion_provider(
                         let next_word = command.split(" ")[idx - 1];
                         let completion = new vscode.CompletionItem(next_word + " ");
                         completion.kind = vscode.CompletionItemKind.Interface;
-                        completion.command = {
-                            command: "editor.action.triggerSuggest",
-                            title: "Re-trigger completions...",
-                        };
+                        completion.command = accepted_command("command");
                         const doc = command_docs.get(command);
                         if (doc) {
                             completion.documentation = new vscode.MarkdownString(doc);
@@ -262,38 +276,24 @@ function cmd_completion_provider(
                 }
             }
 
-            // Report telemetry
-            if (reporter) {
-                const function_count = completions.filter(
-                    (c) => c.kind === vscode.CompletionItemKind.Function,
-                ).length;
-                const argument_count = completions.filter(
-                    (c) => c.kind === vscode.CompletionItemKind.Field,
-                ).length;
-                const command_count = completions.filter(
-                    (c) => c.kind === vscode.CompletionItemKind.Interface,
-                ).length;
-                const completion_type =
-                    function_count > 0
-                        ? "function"
-                        : argument_count > 0
-                          ? "argument"
-                          : command_count > 0
-                            ? "command"
-                            : "none";
-                reporter.sendTelemetryEvent(
-                    "cmd_completion_provider",
-                    {
-                        trigger_kind: String(context.triggerKind),
-                        completion_type,
-                    },
-                    {
-                        match_count: completions.length,
-                        function_count,
-                        argument_count,
-                        command_count,
-                    },
-                );
+            // Report telemetry (aggregated per session, never one event per request)
+            if (session) {
+                const has_kind = (kind) => completions.some((c) => c.kind === kind);
+                const completion_type = has_kind(vscode.CompletionItemKind.Function)
+                    ? "function"
+                    : has_kind(vscode.CompletionItemKind.Field)
+                      ? "argument"
+                      : has_kind(vscode.CompletionItemKind.Interface)
+                        ? "command"
+                        : "none";
+                session.increment("completion_requests");
+                session.increment(`completion_${completion_type}`);
+                const trigger_kind = context ? context.triggerKind : undefined;
+                if (trigger_kind === vscode.CompletionTriggerKind.Invoke) {
+                    session.increment("completion_trigger_invoke");
+                } else if (trigger_kind === vscode.CompletionTriggerKind.TriggerCharacter) {
+                    session.increment("completion_trigger_char");
+                }
             }
 
             return completions;

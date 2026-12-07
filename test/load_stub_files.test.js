@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { load_stub_files } = require("../src/load_stub_files.ts.js");
 
-output_channel = vscode.window.createOutputChannel("MSC Adams Testing");
+const output_channel = vscode.window.createOutputChannel("MSC Adams Testing");
 
 // Define module-level asAbsolutePath function
 function asAbsolutePath(relativePath) {

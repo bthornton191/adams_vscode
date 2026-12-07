@@ -51,3 +51,7 @@ test/files/user_sub_test/*.obj
 test/files/user_sub_test/slv_c_utils.h
 **/mysolver.def
 **/mysolver.bat
+/adams-cmd-lsp/.venv/
+/adams-cmd-lsp/.coverage
+qa_lint_results.csv
+coverage/

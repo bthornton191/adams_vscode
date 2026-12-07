@@ -1,65 +1,119 @@
-const vscode = require("vscode");
 const child_process = require("child_process");
+const { start_timer, send_event } = require("./telemetry_events.ts.js");
+
+/**
+ * Parse the output of `tasklist /fi "imagename eq aview.exe" /fo csv /nh /v` (Windows).
+ * Each line is `"aview.exe","<pid>",...,"<window title>"`. Lines without commas (e.g. the
+ * "INFO: No tasks are running..." message) are ignored.
+ * @param {string} text
+ * @returns {{pid: string, title: string}[]}
+ */
+function parse_tasklist_csv(text) {
+    const result = [];
+    for (const line of String(text).split("\r\n")) {
+        const fields = line.split(",");
+        if (fields.length > 1) {
+            result.push({
+                pid: fields[1].replace(/"/g, ""),
+                title: fields[fields.length - 1].replace(/"/g, ""),
+            });
+        }
+    }
+    return result;
+}
+
+/**
+ * Parse the output of `ps -eo pid=,args=` (Linux/macOS). A process is an aview process if the
+ * basename of argv[0] is `aview` or `aview.exe` (the Linux binary is
+ * `<install>/aview/linux64/aview.exe`). Wrappers such as `mdi`, `aviewcom` or `grep aview` do not
+ * match. The title is argv[0] (the install path), which is what the version is parsed from.
+ * Install paths containing whitespace are not supported (argv[0] is split on whitespace).
+ * @param {string} text
+ * @returns {{pid: string, title: string}[]}
+ */
+function parse_ps_output(text) {
+    const result = [];
+    for (const line of String(text).split(/\r?\n/)) {
+        const m = line.match(/^\s*(\d+)\s+(\S+)/);
+        if (!m) {
+            continue;
+        }
+        const basename = m[2].split("/").pop();
+        if (/^aview(\.exe)?$/.test(basename)) {
+            result.push({ pid: m[1], title: m[2] });
+        }
+    }
+    return result;
+}
+
+/**
+ * List running aview processes.
+ * @param {string} platform - `process.platform` value
+ * @param {(cmd: string) => (string|Buffer)} exec - runs a command and returns its stdout;
+ *   defaults to `child_process.execSync`. May throw.
+ * @returns {{pid: string, title: string}[]}
+ */
+function list_aview_processes(platform, exec = (cmd) => child_process.execSync(cmd)) {
+    if (platform === "win32") {
+        return parse_tasklist_csv(
+            exec('tasklist /fi "imagename eq aview.exe" /fo csv /nh /v').toString(),
+        );
+    }
+    return parse_ps_output(exec("ps -eo pid=,args=").toString());
+}
+
+/**
+ * Extract the aview major version (e.g. 2023) from a process title. Returns 0 if not found.
+ * Windows: first number in the window title (unchanged behavior). Linux/macOS: the title is an
+ * install path, so prefer a 4-digit year (`.../2023_4_1/...`) over any earlier number in it.
+ * @param {string} title
+ * @param {string} platform
+ * @returns {number}
+ */
+function parse_aview_version(title, platform) {
+    if (platform !== "win32") {
+        const year = title.match(/(?<!\d)(20\d{2})(?!\d)/);
+        if (year) {
+            return parseInt(year[1]);
+        }
+    }
+    const match = title.match(/\d+(?=(?:\.\d+)*)/);
+    return match ? parseInt(match[0]) : 0;
+}
 
 function debug_in_adams(output_channel, reporter = null, done = () => {}) {
     return async () => {
+        const vscode = require("vscode");
+        const timer = start_timer();
         // Search running processes for aview.exe. If there are multiple, ask the user to select one and store the process id in a variable.
+        /** @type {number|string} 0 until a process is chosen; the pid is a string once chosen. */
         let aview_pid = 0;
         let aview_pids = [];
         let aview_ptitles = [];
         let select_list = [];
         let aview_ptitle = "";
 
-        // If the operating system is windows
-        if (process.platform === "win32") {
-            try {
-                var plist = child_process
-                    .execSync('tasklist /fi "imagename eq aview.exe" /fo csv /nh /v')
-                    .toString()
-                    .split("\r\n"); // Get a list of running processes
-            } catch (err) {
-                output_channel.appendLine(
-                    `[${new Date().toLocaleTimeString()}]: Error listing processes: ${err.message}`,
-                );
-                if (reporter) {
-                    reporter.sendTelemetryErrorEvent("aview_process_list_failed", {
-                        error_message: err.message,
-                        platform: process.platform,
-                    });
-                }
-                return;
-            }
+        // List the running aview processes (platform specific; see list_aview_processes)
+        let processes = [];
+        try {
+            processes = list_aview_processes(process.platform);
+        } catch (err) {
+            output_channel.appendLine(
+                `[${new Date().toLocaleTimeString()}]: Error listing processes: ${err.message}`,
+            );
+            timer.fail(reporter, "aview_process_list_failed", "process_list_failed", {
+                error_message: err.message,
+                platform: process.platform,
+            });
+            return;
         }
-
-        // If the operating system is linux or mac
-        else {
-            try {
-                var plist = child_process.execSync("ps -A | grep aview").toString().split("\r"); // Get a list of running processes
-            } catch (err) {
-                output_channel.appendLine(
-                    `[${new Date().toLocaleTimeString()}]: Error listing processes: ${err.message}`,
-                );
-                if (reporter) {
-                    reporter.sendTelemetryErrorEvent("aview_process_list_failed", {
-                        error_message: err.message,
-                        platform: process.platform,
-                    });
-                }
-                return;
-            }
-        }
-        for (let i = 0; i < plist.length; i++) {
-            // Loop through the list of processes
-            let process = plist[i].split(","); // Split the process name and process id
-            if (process.length > 1) {
-                // If the process is not empty
-                aview_pids.push(process[1].replace(/"/g, "")); // Add the process name to the list
-                aview_ptitles.push(process[process.length - 1].replace(/"/g, "")); // Add the process name to the list (Remove quotes from the process name)
-                select_list.push({
-                    label: aview_ptitles[aview_ptitles.length - 1],
-                    description: aview_pids[aview_pids.length - 1],
-                }); // Add the process name and process id to the list
-            }
+        for (const aview_process of processes) {
+            aview_pids.push(aview_process.pid);
+            aview_ptitles.push(aview_process.title);
+            select_list.push({
+                label: aview_process.title,
+                description: aview_process.pid,
+            });
         }
 
         // If there are no running processes, show an error message
@@ -68,9 +122,13 @@ function debug_in_adams(output_channel, reporter = null, done = () => {}) {
             output_channel.appendLine(
                 `[${new Date().toLocaleTimeString()}]: No aview Processes Found!`,
             );
-            if (reporter) {
-                reporter.sendTelemetryEvent("aview_no_processes_found");
-            }
+            // Stays a usage event (it was one before); not an exception.
+            send_event(
+                reporter,
+                "aview_no_processes_found",
+                { outcome: "fail", error_category: "no_aview_process" },
+                { duration_ms: timer.elapsed_ms() },
+            );
             return;
         }
 
@@ -90,12 +148,9 @@ function debug_in_adams(output_channel, reporter = null, done = () => {}) {
             aview_ptitle = aview_ptitles[0];
         }
 
-        // Get the aview version from the end of aview_ptitle
-        let match = aview_ptitle.match(/\d+(?=(?:\.\d+)*)/);
-        if (match) {
-            var aview_version = parseInt(match[0]);
-        } else {
-            var aview_version = 0;
+        // Get the aview version from aview_ptitle (Windows: window title; Linux: install path)
+        let aview_version = parse_aview_version(aview_ptitle, process.platform);
+        if (!aview_version) {
             console.log(`Could not find aview version in ${aview_ptitle}`);
             output_channel.appendLine(
                 `[${new Date().toLocaleTimeString()}]: Could not find aview version in process title ${aview_ptitle}. Skipping version check.`,
@@ -132,11 +187,12 @@ function debug_in_adams(output_channel, reporter = null, done = () => {}) {
         output_channel.appendLine(
             `[${new Date().toLocaleTimeString()}]: Attaching Python Debugger to aview.exe Process: ${aview_ptitle} (${aview_pid})`,
         );
-        if (reporter) {
-            reporter.sendTelemetryEvent("aview_debugger_attaching", {
-                aview_version: String(aview_version),
-            });
-        }
+        send_event(
+            reporter,
+            "aview_debugger_attaching",
+            { aview_version: String(aview_version), outcome: "ok" },
+            { duration_ms: timer.elapsed_ms() },
+        );
 
         // Attach python debugger to selected process
         try {
@@ -157,12 +213,10 @@ function debug_in_adams(output_channel, reporter = null, done = () => {}) {
             output_channel.appendLine(
                 `[${new Date().toLocaleTimeString()}]: Failed to attach debugger: ${err.message}`,
             );
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("debugger_attach_failed", {
-                    error_message: err.message,
-                    aview_version: String(aview_version),
-                });
-            }
+            timer.fail(reporter, "debugger_attach_failed", "attach_failed", {
+                error_message: err.message,
+                aview_version: String(aview_version),
+            });
             return;
         }
 
@@ -170,13 +224,15 @@ function debug_in_adams(output_channel, reporter = null, done = () => {}) {
             "The debugger has been attached. Set a breakpoint, then run the python script in Adams",
         );
 
-        if (reporter) {
-            reporter.sendTelemetryEvent("aview_debugger_attached", {
-                aview_version: String(aview_version),
-            });
-        }
+        timer.ok(reporter, "aview_debugger_attached", {
+            aview_version: String(aview_version),
+        });
 
         done();
     };
 }
 exports.debug_in_adams = debug_in_adams;
+exports.list_aview_processes = list_aview_processes;
+exports.parse_tasklist_csv = parse_tasklist_csv;
+exports.parse_ps_output = parse_ps_output;
+exports.parse_aview_version = parse_aview_version;

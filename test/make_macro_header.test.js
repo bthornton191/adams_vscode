@@ -20,6 +20,7 @@ suite("make_macro_header", () => {
 
     setup(() => {
         executedCommands = [];
+        // @ts-expect-error test stub replaces a vscode API with a partial mock
         vscode.commands.executeCommand = (command, ...args) => {
             executedCommands.push({ command, args });
             return Promise.resolve();
@@ -50,6 +51,8 @@ suite("make_macro_header", () => {
             reporter.calls.telemetry[0][1].editor_active,
             expected_editor_active,
         );
+        assert.strictEqual(reporter.calls.telemetry[0][1].outcome, "ok");
+        assert.strictEqual(typeof reporter.calls.telemetry[0][2].duration_ms, "number");
     });
 
     test("reports editor_active 'true' when an editor is open", async () => {
@@ -87,6 +90,9 @@ suite("make_macro_header", () => {
         assert.strictEqual(reporter.calls.errors.length, 1);
         assert.strictEqual(reporter.calls.errors[0][0], "make_macro_header_failed");
         assert.strictEqual(reporter.calls.errors[0][1].error_message, "command failed");
+        assert.strictEqual(reporter.calls.errors[0][1].outcome, "fail");
+        assert.strictEqual(reporter.calls.errors[0][1].error_category, "command_failed");
+        assert.strictEqual(typeof reporter.calls.errors[0][2].duration_ms, "number");
     });
 
     test("should call executeCommand to insert snippet", () => {

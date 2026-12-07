@@ -18,12 +18,11 @@ index_file_objects — pure function: parse text -> (definitions, references)
 
 import os
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 from .parser import parse as _parse_cmd
 from .schema import Schema
-from .symbols import SymbolTable, build_symbol_table
+from .symbols import build_symbol_table
 
 
 # ---------------------------------------------------------------------------

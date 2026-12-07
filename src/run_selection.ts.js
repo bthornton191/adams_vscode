@@ -1,48 +1,125 @@
 const vscode = require("vscode");
 const fs = require("fs");
-const net = require("net");
 const temp = require("temp").track();
-const { getPort } = require("./aview.ts.js");
+const { send_cmd, evaluate_exp, getTimeoutMs } = require("./aview.ts.js");
+const { start_timer, send_event } = require("./telemetry_events.ts.js");
 
-const sub_lib_name = vscode.workspace
-    .getConfiguration("msc-adams")
-    .get("runInAdams.substituteSelf");
+/**
+ * The string `$_self` is replaced with. Read at call time so a changed setting
+ * is honoured without a reload.
+ *
+ * @returns {string}
+ */
+function get_sub_lib_name() {
+    return vscode.workspace.getConfiguration("msc-adams").get("runInAdams.substituteSelf");
+}
+
+function show_no_connection_error() {
+    vscode.window.showErrorMessage(
+        "No connection to Adams View was found. " +
+            "Please ensure that Adams View is open and the Command Server is running. " +
+            "You can start the command server in Adams View by going to Tools>Command Server.",
+    );
+}
 
 /**
  * Runs the currently selected text in Adams View.
  *
+ * Returns the command handler. `done` is called exactly once when the run has
+ * finished or could not start (no editor, wrong language, no connection, ...).
+ *
  * @param {vscode.OutputChannel} output_channel
  * @param {boolean} entire_file
+ * @param {object} reporter
  * @param {function} done
  */
 function run_selection(output_channel, entire_file = false, reporter = null, done = () => {}) {
-    return async () => {
+    return function () {
         // Get the currently selected text
-        let editor = vscode.window.activeTextEditor;
+        const editor = vscode.window.activeTextEditor;
+
+        if (!editor) {
+            vscode.window.showErrorMessage(
+                "There is no active editor. Open an Adams or Python file to run it in Adams View.",
+            );
+            done();
+            return;
+        }
 
         if (editor.document.languageId != "adams_cmd" && editor.document.languageId != "python") {
             // If the current file is not an Adams or Python file, show an error message
             vscode.window.showErrorMessage("The current file is not an Adams or Python file");
+            done();
             return;
         }
 
-        if (!entire_file) {
-            let selection = editor.selection;
-            var text = editor.document.getText(selection);
-        } else {
-            var text = editor.document.getText();
+        const text = entire_file
+            ? editor.document.getText()
+            : editor.document.getText(editor.selection);
+
+        function runScript() {
+            let cmd;
+            try {
+                cmd = getAviewCommand(editor, text, entire_file, reporter);
+            } catch (err) {
+                output_channel.appendLine("Could not prepare the command for Adams View: " + err);
+                vscode.window.showErrorMessage(
+                    "Could not prepare the command for Adams View: " + err,
+                );
+                done();
+                return;
+            }
+            sendAviewCommands(output_channel, cmd, done, reporter, {
+                language: editor.document.languageId,
+                mode: entire_file ? "file" : "selection",
+            });
         }
 
         if (editor.document.languageId == "adams_cmd" && text.includes("$_self")) {
-            await new Promise((resolve) => createLibIfNotExist(resolve));
-        }
-        runScript(done);
-
-        function runScript(done) {
-            let cmd = getAviewCommand(editor, text, entire_file, reporter);
-            sendAviewCommands(output_channel, cmd, done, reporter);
+            createLibIfNotExist(function (err) {
+                // The reason has been shown to the user; do not run a selection
+                // whose $_self cannot be resolved.
+                if (err) {
+                    done();
+                    return;
+                }
+                runScript();
+            });
+        } else {
+            runScript();
         }
     };
+}
+
+/**
+ * Classify a socket error into a fixed category for telemetry. Looks at
+ * `err.code`, then at the inner errors of an `AggregateError` (Node's
+ * connect to "localhost" fails with one when both IPv4 and IPv6 fail).
+ *
+ * @param {(Error & {code?: string, errors?: Array<{code?: string}>})|null} err
+ * @returns {"refused"|"reset"|"timeout"|"other"}
+ */
+function connection_error_category(err) {
+    let code = err && err.code;
+    if (!code && err && Array.isArray(err.errors)) {
+        const inner = err.errors.find((e) => e && e.code);
+        code = inner && inner.code;
+    }
+    if (code === "ECONNREFUSED") return "refused";
+    if (code === "ECONNRESET" || code === "ECONNABORTED") return "reset";
+    if (code === "ETIMEDOUT") return "timeout";
+    return "other";
+}
+
+/**
+ * Parse Adams' reply to a `cmd` request ("cmd: <int>").
+ *
+ * @param {string} reply
+ * @returns {string} the integer as a string, or "unparsed"
+ */
+function adams_reply_code(reply) {
+    const m = /^\s*cmd:\s*(-?\d+)/.exec(reply);
+    return m ? m[1] : "unparsed";
 }
 
 /**
@@ -54,44 +131,32 @@ function run_selection(output_channel, entire_file = false, reporter = null, don
  * @returns {Object}
  */
 function getAviewCommand(editor, text, entire_file, reporter = null) {
-    const sub_lib_name = vscode.workspace
-        .getConfiguration("msc-adams")
-        .get("runInAdams.substituteSelf");
+    const timer = start_timer();
+    let cmd;
     if (editor.document.languageId == "adams_cmd") {
         // If the current file is an Adams command file, do some formatting
-        text = format_adams_cmd(text, editor.document.getText(), sub_lib_name);
+        text = format_adams_cmd(text, editor.document.getText(), get_sub_lib_name());
         let temp_file = temp.openSync({ suffix: ".cmd" });
         fs.writeSync(temp_file.fd, text);
         fs.closeSync(temp_file.fd);
-        var cmd = `file command read file_name = "${temp_file.path}"`;
-        if (entire_file && reporter) {
-            reporter.sendTelemetryEvent("run_file", {
-                language: "adams_cmd",
-                has_self_substitution: String(text.includes("$_self")),
-            });
-        } else if (reporter) {
-            reporter.sendTelemetryEvent("run_selection", {
-                language: "adams_cmd",
-                has_self_substitution: String(text.includes("$_self")),
-            });
-        }
+        cmd = `file command read file_name = "${temp_file.path}"`;
+        timer.ok(reporter, entire_file ? "run_file" : "run_selection", {
+            language: "adams_cmd",
+            has_self_substitution: String(text.includes("$_self")),
+        });
     } else if (editor.document.languageId == "python" && entire_file) {
         // If the current file is a Python file
         // Get the current file name
         let file = vscode.window.activeTextEditor.document.fileName;
-        var cmd = `file python read file_name = "${file}"`;
-        if (reporter) {
-            reporter.sendTelemetryEvent("run_file", { language: "python" });
-        }
+        cmd = `file python read file_name = "${file}"`;
+        timer.ok(reporter, "run_file", { language: "python" });
     } else if (editor.document.languageId == "python") {
         // If the current file is a Python file, do some formatting
         let temp_file = temp.openSync({ suffix: ".py" });
         fs.writeSync(temp_file.fd, text);
         fs.closeSync(temp_file.fd);
-        var cmd = `file python read file_name = "${temp_file.path}"`;
-        if (reporter) {
-            reporter.sendTelemetryEvent("run_selection", { language: "python" });
-        }
+        cmd = `file python read file_name = "${temp_file.path}"`;
+        timer.ok(reporter, "run_selection", { language: "python" });
     }
     return cmd;
 }
@@ -99,49 +164,80 @@ function getAviewCommand(editor, text, entire_file, reporter = null) {
 /**
  * Sends the given command to Adams View and handles the response.
  *
+ * Runs the command with the run timeout (`msc-adams.aviewRunTimeoutSeconds`):
+ * Adams answers only after it has finished running the command. `done` is
+ * called exactly once, whatever happens.
+ *
  * @param {vscode.OutputChannel} output_channel
  * @param {string} cmd
  * @param {function} done
+ * @param {object} reporter
+ * @param {{language?: string, mode?: string}} [info] telemetry context only
  * @returns {void}
  */
-function sendAviewCommands(output_channel, cmd, done, reporter = null) {
-    const client = new net.Socket();
-    client.connect(getPort(), "localhost", function () {
-        output_channel.appendLine(`Sending command to Adams View: ${cmd}`);
-        client.write(`cmd ${cmd}`);
-    });
-
-    client.on("data", function (data) {
-        // If the data is not "cmd: 0" print an error message
-        if (data.toString() != "cmd: 0") {
-            console.error("Unexpected response from Adams View: " + data.toString());
-            vscode.window.showErrorMessage(
-                `The following command could not be run in Adams View: ${cmd}`,
-            );
-        }
-        // kill client after server's response
-        client.destroy();
-        // Delete the temporary file
-        temp.cleanupSync();
-        done();
-    });
-
-    client.on("close", function () {
+function sendAviewCommands(output_channel, cmd, done, reporter = null, info = {}) {
+    const timer = start_timer();
+    const props = {
+        language: info.language === "python" ? "python" : "adams_cmd",
+        mode: info.mode === "file" ? "file" : "selection",
+    };
+    output_channel.appendLine(`Sending command to Adams View: ${cmd}`);
+    send_cmd(cmd, {}, function (err, reply) {
         output_channel.appendLine("Connection closed");
-    });
-
-    client.on("error", function (err) {
-        output_channel.appendLine("Error sending command to Adams View\n" + err.toString());
-        vscode.window.showErrorMessage(
-            "No connection to Adams View was found. " +
-                "Please ensure that Adams View is open and the Command Server is running. " +
-                "You can start the command server in Adams View by going to Tools>Command Server.",
-        );
-        if (reporter)
-            reporter.sendTelemetryErrorEvent("sendAviewCommands", {
+        if (err) {
+            output_channel.appendLine("Error sending command to Adams View\n" + err.toString());
+            if (err.code === "ETIMEDOUT") {
+                // The command may still be running. Its temporary file is left
+                // in place (it is removed when VS Code exits).
+                vscode.window.showErrorMessage(
+                    `Adams View did not reply to the command within ${getTimeoutMs(true) / 1000} s. ` +
+                        "It may still be running. You can raise msc-adams.aviewRunTimeoutSeconds " +
+                        "for long-running scripts, or set it to 0 to wait indefinitely.",
+                );
+            } else {
+                temp.cleanupSync();
+                show_no_connection_error();
+            }
+            const category = connection_error_category(err);
+            timer.fail(reporter, "sendAviewCommands", category, {
+                ...props,
                 error_type: "connection",
                 error_message: err.toString(),
             });
+            send_event(
+                reporter,
+                "run_result",
+                { ...props, outcome: "connection_failed", error_category: category },
+                { duration_ms: timer.elapsed_ms() },
+            );
+            done();
+            return;
+        }
+
+        // If the reply is not "cmd: 0" print an error message
+        if (reply !== "cmd: 0") {
+            console.error("Unexpected response from Adams View: " + reply);
+            vscode.window.showErrorMessage(
+                `The following command could not be run in Adams View: ${cmd}`,
+            );
+            // Only the parsed integer is sent, never the reply text or the command.
+            const code = adams_reply_code(String(reply));
+            timer.fail(reporter, "sendAviewCommands", "adams_rejected", {
+                ...props,
+                error_type: "adams_rejected",
+                adams_reply_code: code,
+            });
+            send_event(
+                reporter,
+                "run_result",
+                { ...props, outcome: "adams_rejected", adams_reply_code: code },
+                { duration_ms: timer.elapsed_ms() },
+            );
+        } else {
+            timer.ok(reporter, "run_result", props);
+        }
+        // Delete the temporary file
+        temp.cleanupSync();
         done();
     });
 }
@@ -165,7 +261,7 @@ function format_adams_cmd(selected_text, full_text, lib_name) {
     if (vscode.workspace.getConfiguration("msc-adams").get("runInAdams.substituteParams") == true) {
         // Replace all parameter references with the values from their parameter definitions
         // First, get all parameter definitions, or an empty array if there are none
-        let defs = full_text.match(/^(?:\!)[ \t]*(\$[a-zA-Z0-9_]*)(:.*$)?/gm) || [];
+        let defs = full_text.match(/^(?:!)[ \t]*(\$[a-zA-Z0-9_]*)(:.*$)?/gm) || [];
 
         // Then, get all parameter references
         let refs = selected_text.match(/\$('?)([a-zA-Z0-9_]*)\1/g) || [];
@@ -227,72 +323,80 @@ function format_adams_cmd(selected_text, full_text, lib_name) {
     return selected_text;
 }
 
+/**
+ * Makes sure the library `$_self` is replaced with exists in Adams View.
+ *
+ * `done(err)`: `err` is set when the library could not be confirmed or created
+ * (the user has been told why); the caller must not run anything that needs it.
+ * Called exactly once.
+ *
+ * @param {function} done
+ */
 function createLibIfNotExist(done) {
-    const sub_lib_name = vscode.workspace
-        .getConfiguration("msc-adams")
-        .get("runInAdams.substituteSelf");
-    checkIfLibExists(function (exists) {
-        if (exists) {
+    const sub_lib_name = get_sub_lib_name();
+    checkIfLibExists(function (exists, err) {
+        if (err) {
+            show_no_connection_error();
+            done(err);
+        } else if (exists) {
             done();
-        } else
-            createLibrary(sub_lib_name, function () {
-                done();
-            });
+        } else {
+            createLibrary(sub_lib_name, done);
+        }
     });
 }
 
+/**
+ * `done(exists)`, or `done(undefined, err)` when Adams could not be asked
+ * (refused connection, timeout, early close). Called exactly once.
+ *
+ * @param {function} done
+ */
 function checkIfLibExists(done) {
-    const sub_lib_name = vscode.workspace
-        .getConfiguration("msc-adams")
-        .get("runInAdams.substituteSelf");
-    // Create a tcp/ip socket and connect to Adams View on configured port
-    const client = new net.Socket();
-    client.on("error", function (err) {
-        console.error(`Error checking for ${sub_lib_name}: ` + err.toString());
-        vscode.window.showErrorMessage(`Error checking for ${sub_lib_name}: ` + err.toString());
-    });
-    let query = `query db_exists("${sub_lib_name}")`;
-    client.connect(getPort(), "localhost", function () {
-        client.write(query);
-        client.on("data", function () {
-            client.write("OK");
-            client.on("data", function (rdata) {
-                let result = Boolean(parseInt(rdata));
-                client.destroy();
-                done(result);
-            });
-        });
-    });
+    const sub_lib_name = get_sub_lib_name();
+    evaluate_exp(
+        `db_exists("${sub_lib_name}")`,
+        (msg) => console.error(`Error checking for ${sub_lib_name}: ` + msg),
+        function (data, err) {
+            if (err) {
+                done(undefined, err);
+            } else {
+                done(Boolean(parseInt(data)));
+            }
+        },
+    );
 }
 
+/**
+ * `done()` when the library exists afterwards, `done(err)` otherwise (the user
+ * has been told why). Called exactly once.
+ *
+ * @param {string} name
+ * @param {function} done
+ */
 function createLibrary(name, done) {
-    // Create a tcp/ip socket and connect to Adams View on configured port
-    const client = new net.Socket();
-    client.on("error", function (err) {
-        console.error("Error creating library: " + err.toString());
-        vscode.window.showErrorMessage("Error creating library: " + err.toString());
-    });
-    client.connect(getPort(), "localhost", function () {
-        client.write(`cmd library create library=${name}`);
-        client.on("data", function (cdata) {
-            if (cdata.toString() != "cmd: 0") {
-                console.error("Unexpected response from Adams View: " + cdata.toString());
-                vscode.window.showErrorMessage(
-                    "Unable to create a temporary library for " + "storing references to $_self",
-                );
-            } else {
-                console.log(
-                    `Created a temporary library for storing references to $_self: ${name}`,
-                );
-            }
-            // kill client after server's response
-            client.destroy();
+    send_cmd(`library create library=${name}`, { timeout_ms: getTimeoutMs(false) }, function (err, reply) {
+        if (err) {
+            console.error("Error creating library: " + err.toString());
+            vscode.window.showErrorMessage("Error creating library: " + err.toString());
+            done(err);
+        } else if (reply !== "cmd: 0") {
+            console.error("Unexpected response from Adams View: " + reply);
+            vscode.window.showErrorMessage(
+                "Unable to create a temporary library for " + "storing references to $_self",
+            );
+            done(new Error("Adams View rejected 'library create': " + reply));
+        } else {
+            console.log(`Created a temporary library for storing references to $_self: ${name}`);
             done();
-        });
+        }
     });
 }
 
 exports.run_selection = run_selection;
 exports.createLibIfNotExist = createLibIfNotExist;
-exports.sub_lib_name = sub_lib_name;
+exports.get_sub_lib_name = get_sub_lib_name;
+exports.sendAviewCommands = sendAviewCommands;
 exports.format_adams_cmd = format_adams_cmd;
+exports.connection_error_category = connection_error_category;
+exports.adams_reply_code = adams_reply_code;

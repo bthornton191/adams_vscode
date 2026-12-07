@@ -1,4 +1,28 @@
 /**
+ * Settings that force a language-server restart because they are fixed when the
+ * client is created: the file-system watchers (`synchronize.fileEvents`) are
+ * built from macroPaths, and the interpreter / enabled flag decide whether and
+ * how the server process is spawned.
+ *
+ * Deliberately NOT here (applied live by the server's did_change_configuration,
+ * which also replaces its registries/index so narrowed patterns drop
+ * definitions): macroIgnorePaths, scanWorkspaceMacros, udePaths, udeIgnorePaths,
+ * showMacroHint, severity. The server skips its own rescan for macroPaths
+ * changes because the restart it triggers re-scans from scratch.
+ */
+const MACRO_RESTART_KEYS = [
+    "msc-adams.linter.macroPaths",
+    "msc-adams.linter.enabled",
+    "msc-adams.linter.pythonPath",
+];
+
+const {
+    get_python_environments_api,
+    resolve_python,
+    same_python_path,
+} = require("./cmd_lsp_python.ts.js");
+
+/**
  * Creates and manages the Adams CMD LSP client.
  *
  * Follows the existing codebase conventions:
@@ -9,15 +33,35 @@
  *
  * @param {import("vscode").OutputChannel} output_channel
  * @param {object|null} reporter
+ * @param {object} [deps] - injectable for tests:
+ * @param {() => (object|undefined)} [deps.get_python_api] returns the Python
+ *        extension's `environments` API (default: looked up from `vscode.extensions`).
+ * @param {(path: string, done: Function) => void} [deps.probe_python] interpreter probe
+ * @param {(message: string) => void} [deps.notify] replaces the warning pop-up
+ * @param {number} [deps.exit_grace_ms] wait for the library to log the server exit code
  * @returns {{ start: Function, stop: Function }}
  */
-function cmd_lsp_client(output_channel, reporter) {
+function cmd_lsp_client(output_channel, reporter, deps) {
     const vscode = require("vscode");
     const path = require("path");
-    const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
+    const lc_module = require("vscode-languageclient/node");
+    const { LanguageClient, TransportKind } = lc_module;
+    const diag = require("./cmd_lsp_diagnostics.ts.js");
+    const { send_event, send_error } = require("./telemetry_events.ts.js");
+    const injected = deps || {};
+    const get_python_api =
+        injected.get_python_api || function () { return get_python_environments_api(vscode); };
+    const run_probe = injected.probe_python || diag.probe_python;
+    // How long to wait for the library to log the server's exit code after a
+    // failed start (the 'exit' event can arrive just after start() rejects).
+    const exit_grace_ms = injected.exit_grace_ms !== undefined ? injected.exit_grace_ms : 300;
 
     let client = null;
-    /** @type {import("vscode").Disposable[]} */
+    /** @type {string|null} Interpreter the current client was launched with. */
+    let current_python_path = null;
+    /** @type {import("vscode").Disposable|null} */
+    let python_env_listener = null;
+    /** @type {import("vscode").FileSystemWatcher[]} */
     let macro_watchers = [];
     /** @type {import("vscode").Disposable|null} */
     let config_listener = null;
@@ -26,6 +70,43 @@ function cmd_lsp_client(output_channel, reporter) {
     /** @type {number} Incremented on every restart. Lets earlier stop callbacks bail out
      *  when a newer restart has already taken over. */
     let restart_generation = 0;
+    /** @type {boolean} At most one "set linter.pythonPath" notification per session. */
+    let python_notified = false;
+    /** Clients we stopped on purpose (so a later Stopped state is not a crash). */
+    const stopping_by_us = new Set();
+
+    function _log(message) {
+        output_channel.appendLine(`[${new Date().toLocaleTimeString()}] ${message}`);
+    }
+
+    function _notify_python_problem(probe) {
+        const message = diag.describe_python_problem(probe);
+        _log(message);
+        if (python_notified) {
+            return;
+        }
+        python_notified = true;
+        try {
+            if (injected.notify) {
+                injected.notify(message);
+                return;
+            }
+            const button = "Set linter.pythonPath";
+            vscode.window.showWarningMessage(message, button).then(
+                function (selection) {
+                    if (selection === button) {
+                        vscode.commands.executeCommand(
+                            "workbench.action.openSettings",
+                            "msc-adams.linter.pythonPath",
+                        );
+                    }
+                },
+                function () {},
+            );
+        } catch (e) {
+            // a failed notification must not affect the linter
+        }
+    }
 
     function _create_macro_watchers(macro_paths) {
         macro_watchers.forEach((w) => w.dispose());
@@ -58,6 +139,9 @@ function cmd_lsp_client(output_channel, reporter) {
         const generation = ++restart_generation;
         const prev_client = client;
         client = null;
+        if (prev_client) {
+            stopping_by_us.add(prev_client);
+        }
 
         const stop_promise = prev_client ? prev_client.stop() : Promise.resolve();
         stop_promise
@@ -70,35 +154,91 @@ function cmd_lsp_client(output_channel, reporter) {
             });
     }
 
+    /** Inputs for resolve_python(), read at call time so setting changes are honoured. */
+    function _python_config() {
+        const config = vscode.workspace.getConfiguration("msc-adams");
+        const folders = vscode.workspace.workspaceFolders;
+        return {
+            explicit_python: config.get("linter.pythonPath"),
+            default_interpreter_path: vscode.workspace
+                .getConfiguration("python")
+                .get("defaultInterpreterPath"),
+            folder_uri: folders && folders.length > 0 ? folders[0].uri : undefined,
+        };
+    }
+
     function _start_client(context) {
         const config = vscode.workspace.getConfiguration("msc-adams");
         if (!config.get("linter.enabled")) {
             output_channel.appendLine(
                 `[${new Date().toLocaleTimeString()}] Adams CMD linter disabled (msc-adams.linter.enabled=false)`,
             );
-            if (reporter) {
-                reporter.sendTelemetryEvent("lsp_disabled");
-            }
+            send_event(reporter, "lsp_disabled");
             return;
         }
 
-        // Find Python interpreter — prefer the extension setting, fall back to
-        // the Python extension's default, then bare "python".
-        const explicit_python = config.get("linter.pythonPath");
-        const extension_python = vscode.workspace
-            .getConfiguration("python")
-            .get("defaultInterpreterPath");
-        const python_path = explicit_python || extension_python || "python";
-        const python_path_source = explicit_python
-            ? "explicit"
-            : extension_python
-              ? "python_extension"
-              : "default";
-        if (reporter) {
-            reporter.sendTelemetryEvent("lsp_python_path_resolved", {
-                source: python_path_source,
+        // Find the Python interpreter: msc-adams.linter.pythonPath, then the
+        // Python extension's active environment (Python >= 3.11 only), then
+        // python.defaultInterpreterPath, then bare "python". Resolution can be
+        // async, so bail out if a newer restart/stop took over meanwhile.
+        const generation = restart_generation;
+        resolve_python(_python_config(), get_python_api(), function (resolution) {
+            if (generation !== restart_generation) {
+                return;
+            }
+            _launch_client(context, config, resolution);
+        });
+    }
+
+    function _launch_client(context, config, resolution) {
+        const python_path = resolution.path;
+        const python_path_source = resolution.source;
+        resolution.skipped.forEach(function (reason) {
+            _log(`Skipped Python extension interpreter: ${reason}`);
+        });
+        _log(`Using Python interpreter ${python_path} (source: ${python_path_source})`);
+        current_python_path = python_path;
+        send_event(reporter, "lsp_python_path_resolved", {
+            source: python_path_source,
+        });
+
+        // Probe the interpreter in parallel with the client start. The result
+        // is attached to whichever lsp_* event fires next (never delays start).
+        const started_at = Date.now();
+        let probe_result = null;
+        const probe_waiters = [];
+        try {
+            run_probe(python_path, function (result) {
+                probe_result = result;
+                try {
+                    if (diag.probe_needs_user_action(result)) {
+                        _notify_python_problem(result);
+                    }
+                } catch (e) {
+                    // diagnostics must never throw into the probe callback
+                }
+                probe_waiters.splice(0).forEach(function (cb) {
+                    cb(result);
+                });
             });
+        } catch (e) {
+            probe_result = {
+                path_kind: "bare_name",
+                python_version: "none",
+                python_probe_result: "error",
+                python_meets_min: "unknown",
+                python_implementation: "none",
+            };
         }
+        function with_probe(cb) {
+            if (probe_result) {
+                cb(probe_result);
+            } else {
+                probe_waiters.push(cb);
+            }
+        }
+        const capture = diag.make_capturing_channel(output_channel);
+        let server_started = false;
 
         // Launch the bundled wrapper script — no user pip-install required.
         const server_script = path.join(context.extensionPath, "bundled", "tool", "lsp_server.py");
@@ -134,6 +274,13 @@ function cmd_lsp_client(output_channel, reporter) {
             server_args.push("--ude-ignore-paths", ...ude_ignore_paths);
         }
 
+        // Applied live by the server via didChangeConfiguration, so this is
+        // deliberately NOT in MACRO_RESTART_KEYS; the arg only seeds startup.
+        const severity = config.get("linter.severity");
+        if (["error", "warning", "info"].includes(severity)) {
+            server_args.push("--severity", severity);
+        }
+
         const server_options = {
             command: python_path,
             args: server_args,
@@ -149,7 +296,17 @@ function cmd_lsp_client(output_channel, reporter) {
 
         const client_options = {
             documentSelector: [{ scheme: "file", language: "adams_cmd" }],
-            outputChannel: output_channel,
+            // Wrapper keeps the real channel output and lets us classify the
+            // server's stderr locally (it is never sent as telemetry).
+            outputChannel: capture,
+            // Don't let the library restart a server that died during startup
+            // (see make_error_handler).
+            errorHandler: diag.make_error_handler(
+                function () {
+                    return server_started;
+                },
+                lc_module,
+            ),
             // Synchronize settings so the server receives didChangeConfiguration
             // and file-change events are forwarded via the registered watchers.
             synchronize: {
@@ -165,27 +322,64 @@ function cmd_lsp_client(output_channel, reporter) {
             client_options,
         );
 
-        client.start().then(
-            function () {
-                output_channel.appendLine(
-                    `[${new Date().toLocaleTimeString()}] Adams CMD Language Server started`,
-                );
-                if (reporter) {
-                    reporter.sendTelemetryEvent("lsp_started");
-                }
-            },
-            function (err) {
-                // Don't block activation on LSP failure — the server is optional
-                output_channel.appendLine(
-                    `[${new Date().toLocaleTimeString()}] Failed to start Adams CMD Language Server: ${err.message}`,
-                );
-                if (reporter) {
-                    reporter.sendTelemetryErrorEvent("lsp_start_failed", {
-                        error_message: err.message,
+        const this_client = client;
+        diag.harden_client(this_client);
+
+        function on_start_failed(err) {
+            const ms_to_failure = Date.now() - started_at;
+            const message = diag.error_message_of(err);
+            // Don't block activation on LSP failure — the server is optional
+            _log(`Failed to start Adams CMD Language Server: ${message}`);
+            // Give the library a moment to log "Server process exited with code N".
+            const settle = capture.get_exit_code() === null ? exit_grace_ms : 0;
+            setTimeout(function () {
+                with_probe(function (probe) {
+                    const exit_code = capture.get_exit_code();
+                    const properties = {
+                        error_message: diag.sanitize_message(message),
+                        error_category: diag.classify_error(err, {
+                            stderr_text: capture.get_text(),
+                            exit_code,
+                            probe,
+                        }),
                         python_path_source,
+                    };
+                    Object.assign(properties, diag.probe_properties(probe));
+                    if (exit_code !== null) {
+                        properties.server_exit_code = String(exit_code);
+                    }
+                    send_error(reporter, "lsp_start_failed", properties, {
+                        ms_to_failure,
                     });
+                });
+            }, settle);
+        }
+
+        this_client.start().then(
+            function () {
+                // vscode-languageclient 9.x resolves start() (with undefined) when the
+                // connection closes during initialize and the error handler answers
+                // DoNotRestart, so a resolved promise is not proof of a running server.
+                if (!diag.is_running(this_client, lc_module.State)) {
+                    on_start_failed(
+                        new Error(`Server stopped during startup (client state ${this_client.state})`),
+                    );
+                    return;
                 }
+                server_started = true;
+                const ms_to_start = Date.now() - started_at;
+                _log("Adams CMD Language Server started");
+                with_probe(function (probe) {
+                    send_event(
+                        reporter,
+                        "lsp_started",
+                        Object.assign({ python_path_source }, diag.probe_properties(probe)),
+                        { ms_to_start },
+                    );
+                });
+                _watch_for_crash(this_client, python_path_source, with_probe, capture);
             },
+            on_start_failed,
         );
 
         // Only push to subscriptions on first start so that VS Code properly
@@ -198,30 +392,101 @@ function cmd_lsp_client(output_channel, reporter) {
         }
     }
 
+    /** Hypothesis (c): the server dies after a successful start. */
+    function _watch_for_crash(watched, python_path_source, with_probe, capture) {
+        if (typeof watched.onDidChangeState !== "function") {
+            return;
+        }
+        try {
+            watched.onDidChangeState(function (event) {
+                // vscode-languageclient State: Stopped = 1, Running = 2
+                if (event.oldState === 2 && event.newState === 1 && !stopping_by_us.has(watched)) {
+                    stopping_by_us.add(watched); // report once per client
+                    // Allow the "exited with code" log line to land first.
+                    setTimeout(function () {
+                        with_probe(function (probe) {
+                            const exit_code = capture.get_exit_code();
+                            const properties = Object.assign(
+                                {
+                                    error_category: diag.classify_error(null, {
+                                        stderr_text: capture.get_text(),
+                                        exit_code,
+                                        probe,
+                                    }),
+                                    python_path_source,
+                                },
+                                diag.probe_properties(probe),
+                            );
+                            if (exit_code !== null) {
+                                properties.server_exit_code = String(exit_code);
+                            }
+                            send_error(reporter, "lsp_server_crashed", properties);
+                        });
+                    }, exit_grace_ms);
+                }
+            });
+        } catch (e) {
+            // optional diagnostics only
+        }
+    }
+
     function start(context) {
         _start_client(context);
 
-        // Watch for changes to macro-related settings that require a client
-        // restart (new CLI args and new file watcher patterns).
-        const MACRO_RESTART_KEYS = [
-            "msc-adams.linter.macroPaths",
-            "msc-adams.linter.macroIgnorePaths",
-            "msc-adams.linter.scanWorkspaceMacros",
-            "msc-adams.linter.enabled",
-            "msc-adams.linter.pythonPath",
-        ];
+        // Settings in MACRO_RESTART_KEYS need a client restart; everything else
+        // under msc-adams.linter.* reaches the server live via didChangeConfiguration.
         config_listener = vscode.workspace.onDidChangeConfiguration(function (event) {
             if (MACRO_RESTART_KEYS.some((k) => event.affectsConfiguration(k))) {
                 output_channel.appendLine(
                     `[${new Date().toLocaleTimeString()}] Adams CMD linter settings changed — restarting language server`,
                 );
-                if (reporter) {
-                    reporter.sendTelemetryEvent("lsp_restarted", { reason: "config_change" });
-                }
+                send_event(reporter, "lsp_restarted", { reason: "config_change" });
                 _restart(context);
             }
         });
         context.subscriptions.push(config_listener);
+
+        _watch_python_environment(context);
+    }
+
+    /**
+     * Restart the server when the user switches the Python extension's active
+     * environment, unless msc-adams.linter.pythonPath pins the interpreter or the
+     * newly resolved interpreter is the one already in use.
+     */
+    function _watch_python_environment(context) {
+        const api = get_python_api();
+        if (!api || typeof api.onDidChangeActiveEnvironmentPath !== "function") {
+            return;
+        }
+        python_env_listener = api.onDidChangeActiveEnvironmentPath(function () {
+            const py_config = _python_config();
+            if (py_config.explicit_python) {
+                return; // pinned by msc-adams.linter.pythonPath
+            }
+            if (
+                !vscode.workspace.getConfiguration("msc-adams").get("linter.enabled") ||
+                !current_python_path
+            ) {
+                return;
+            }
+            const generation = restart_generation;
+            resolve_python(py_config, get_python_api(), function (resolution) {
+                if (generation !== restart_generation) {
+                    return;
+                }
+                if (same_python_path(resolution.path, current_python_path)) {
+                    return;
+                }
+                _log(
+                    `Python environment changed (${current_python_path} -> ${resolution.path}, ` +
+                        `source: ${resolution.source}) — restarting language server`,
+                );
+                send_event(reporter, "lsp_restarted", { reason: "python_env_change" });
+                _restart(context);
+            });
+        });
+        context.subscriptions.push(python_env_listener);
     }
 
     function stop() {
@@ -231,7 +496,14 @@ function cmd_lsp_client(output_channel, reporter) {
             config_listener.dispose();
             config_listener = null;
         }
+        if (python_env_listener) {
+            python_env_listener.dispose();
+            python_env_listener = null;
+        }
+        // Cancel any in-flight interpreter resolution so it can't start a client.
+        restart_generation++;
         if (client) {
+            stopping_by_us.add(client);
             return client.stop();
         }
     }
@@ -240,3 +512,4 @@ function cmd_lsp_client(output_channel, reporter) {
 }
 
 exports.cmd_lsp_client = cmd_lsp_client;
+exports.MACRO_RESTART_KEYS = MACRO_RESTART_KEYS;

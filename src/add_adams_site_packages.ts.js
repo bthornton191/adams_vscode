@@ -1,9 +1,11 @@
 const vscode = require("vscode");
 const path = require("path");
 const fs = require("fs");
+const { start_timer } = require("./telemetry_events.ts.js");
 
 function add_adams_site_packages(output_channel, reporter = null) {
     return async () => {
+        const timer = start_timer();
         if (process.platform !== "win32") {
             return;
         }
@@ -66,29 +68,37 @@ function add_adams_site_packages(output_channel, reporter = null) {
         var new_extra_paths = extra_paths.filter((path) => !extraPathsToRemove.includes(path));
 
         // Add the site-packages path to the extra paths if it is not already there
+        let added_extra_path = false;
         if (!new_extra_paths.includes(site_packages)) {
             output_channel.appendLine(
                 `[${new Date().toLocaleTimeString()}]: Adding "${site_packages}" to python.analysis.extraPaths`
             );
-            if (reporter) {
-                reporter.sendTelemetryEvent("add_adams_site_packages_to_extraPaths", {
-                    path: site_packages,
-                    config: "python.analysis.extraPaths",
-                });
-            }
+            added_extra_path = true;
 
             // Update the analysis.extraPaths setting
             new_extra_paths.push(site_packages);
         }
 
         if (new_extra_paths !== extra_paths) {
-            await vscode.workspace
-                .getConfiguration("python")
-                .update(
-                    "analysis.extraPaths",
-                    new_extra_paths,
-                    vscode.workspace.workspaceFolders === undefined ? true : null
-                );
+            try {
+                await vscode.workspace
+                    .getConfiguration("python")
+                    .update(
+                        "analysis.extraPaths",
+                        new_extra_paths,
+                        vscode.workspace.workspaceFolders === undefined ? true : null
+                    );
+            } catch (err) {
+                timer.fail(reporter, "add_adams_site_packages_to_extraPaths", "settings_update_failed", {
+                    config: "python.analysis.extraPaths",
+                });
+                throw err;
+            }
+            if (added_extra_path) {
+                timer.ok(reporter, "add_adams_site_packages_to_extraPaths", {
+                    config: "python.analysis.extraPaths",
+                });
+            }
         }
 
         // =========================================================================================
@@ -106,29 +116,37 @@ function add_adams_site_packages(output_channel, reporter = null) {
             (path) => !autocompPathsToRemove.includes(path)
         );
 
+        let added_autocomp_path = false;
         if (!new_autocomp_paths.includes(site_packages)) {
             output_channel.appendLine(
                 `[${new Date().toLocaleTimeString()}]: Adding "${site_packages}" to python.autoComplete.extraPaths`
             );
-            if (reporter) {
-                reporter.sendTelemetryEvent("add_adams_site_packages_to_autoComplete", {
-                    path: site_packages,
-                    config: "python.autoComplete.extraPaths",
-                });
-            }
+            added_autocomp_path = true;
 
             // Update the autoComplete.extraPaths setting
             new_autocomp_paths.push(site_packages);
         }
 
         if (new_autocomp_paths != autocomp_paths) {
-            await vscode.workspace
-                .getConfiguration("python")
-                .update(
-                    "autoComplete.extraPaths",
-                    new_autocomp_paths,
-                    vscode.workspace.workspaceFolders === undefined ? true : null
-                );
+            try {
+                await vscode.workspace
+                    .getConfiguration("python")
+                    .update(
+                        "autoComplete.extraPaths",
+                        new_autocomp_paths,
+                        vscode.workspace.workspaceFolders === undefined ? true : null
+                    );
+            } catch (err) {
+                timer.fail(reporter, "add_adams_site_packages_to_autoComplete", "settings_update_failed", {
+                    config: "python.autoComplete.extraPaths",
+                });
+                throw err;
+            }
+            if (added_autocomp_path) {
+                timer.ok(reporter, "add_adams_site_packages_to_autoComplete", {
+                    config: "python.autoComplete.extraPaths",
+                });
+            }
         }
     };
 }

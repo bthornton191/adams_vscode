@@ -1,7 +1,6 @@
 """Tests for adams_cmd_lsp.rules module."""
 
 from adams_cmd_lsp.macros import MacroDefinition, MacroParameter, MacroRegistry
-from adams_cmd_lsp.diagnostics import Severity
 from adams_cmd_lsp.rules import (
     rule_unknown_command,
     rule_invalid_argument,
@@ -229,7 +228,6 @@ def test_e005_exclusive_group_suppression():
         "marker create marker_name=.model.MAR_1 along_axis_orientation=1,0,0",
         rules=[rule_unknown_command, rule_missing_required],
     )
-    codes = _codes(diags)
     # E005 for orientation should be suppressed
     assert not any("orientation" in d.message for d in diags if d.code == "E005")
 
@@ -1745,7 +1743,6 @@ def test_i202_no_false_positive_color_r_string():
 def test_w201_no_false_positive_part_as_rframe():
     """A Part passed where Rframe is expected must NOT fire W201 (Part is-a Rframe)."""
     from adams_cmd_lsp.symbols import SymbolTable
-    from adams_cmd_lsp.parser import parse as _parse
     # Build a minimal symbol table with a Part
     sym = SymbolTable()
     sym.register(".model.p1", "Part", 0)

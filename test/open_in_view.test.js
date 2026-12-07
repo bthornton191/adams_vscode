@@ -30,6 +30,7 @@ function makeMockReporter() {
  */
 function captureTerminal(throwOnCreate = false) {
     const c = { created: false, sendTextCalls: [] };
+    // @ts-expect-error test stub replaces a vscode API with a partial mock
     vscode.window.createTerminal = (options) => {
         if (throwOnCreate) throw new Error("terminal failed");
         c.created = true;
@@ -97,6 +98,8 @@ suite("open_in_view", () => {
         assert.strictEqual(reporter.calls.errors.length, 1);
         assert.strictEqual(reporter.calls.errors[0][0], "open_in_view");
         assert.strictEqual(reporter.calls.errors[0][1].error_type, "config_missing");
+        assert.strictEqual(reporter.calls.errors[0][1].outcome, "fail");
+        assert.strictEqual(reporter.calls.errors[0][1].error_category, "config_missing");
         done();
     });
 
@@ -161,6 +164,9 @@ suite("open_in_view", () => {
 
         assert.strictEqual(reporter.calls.telemetry.length, 1);
         assert.strictEqual(reporter.calls.telemetry[0][0], "open_in_view");
+        assert.strictEqual(reporter.calls.telemetry[0][1].outcome, "ok");
+        assert.strictEqual(reporter.calls.telemetry[0][1].schema, "2");
+        assert.strictEqual(typeof reporter.calls.telemetry[0][2].duration_ms, "number");
         done();
     });
 

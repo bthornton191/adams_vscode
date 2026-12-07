@@ -4,7 +4,8 @@ const fs = require("fs");
 const path = require("path");
 const { activate } = require("../src/extension.ts");
 
-output_channel = vscode.window.createOutputChannel("MSC Adams Testing");
+// eslint-disable-next-line no-unused-vars -- creates the channel as a side effect; kept as-is
+const output_channel = vscode.window.createOutputChannel("MSC Adams Testing");
 
 // Define module-level asAbsolutePath function
 function asAbsolutePath(relativePath) {
@@ -47,11 +48,13 @@ suite("Configuration Change Test Suite", () => {
         originalExecuteCommand = vscode.commands.executeCommand;
 
         // Replace executeCommand to track calls
+        // @ts-expect-error test stub replaces a vscode API with a partial mock
         vscode.commands.executeCommand = function (command, ...args) {
             executedCommands.push({ command, args });
             return Promise.resolve();
         };
 
+        // @ts-expect-error test stub replaces a vscode API with a partial mock
         activate(context, false, true);
     });
 

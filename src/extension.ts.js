@@ -1,6 +1,11 @@
 const path = require("path");
 const vscode = require("vscode");
 const { create_reporter } = require("./telemetry.ts.js");
+const { send_error } = require("./telemetry_events.ts.js");
+const { send_extension_activated } = require("./activation_context.ts.js");
+const { create_session, shutdown } = require("./telemetry_session.ts.js");
+const { COMPLETION_ACCEPTED_COMMAND, completion_accepted } = require("./completion_accepted.ts.js");
+const { diagnostic_telemetry } = require("./diagnostic_telemetry.ts.js");
 const fs = require("fs");
 const { open_in_view } = require("./open_in_view.ts");
 const { open_view_here } = require("./open_view_here.ts.js");
@@ -16,6 +21,11 @@ const { cmd_lsp_client } = require("./cmd_lsp_client.ts.js");
 const { open_adams_terminal, getAdamsTerminalOptions } = require("./open_adams_terminal.ts.js");
 const { run_solver, debug_solver } = require("./solver.ts.js");
 
+// Telemetry state for deactivate(): the final session_usage flush must run
+// before the reporter is disposed.
+let active_session = null;
+let active_reporter = null;
+
 //Create output channel
 const output_channel = vscode.window.createOutputChannel("MSC Adams");
 
@@ -25,14 +35,25 @@ const output_channel = vscode.window.createOutputChannel("MSC Adams");
  * @param {vscode.ExtensionContext} context
  */
 function activate(context, enableTelemetry = true, skipCommandRegistration = false) {
+    const activation_started_at = Date.now();
     // Telemetry
     let reporter = null;
     if (enableTelemetry) {
+        // Not pushed to context.subscriptions: deactivate() flushes the last
+        // session_usage window and then disposes it (see shutdown()).
         reporter = create_reporter(output_channel);
-        if (reporter) {
-            context.subscriptions.push(reporter);
-        }
     }
+
+    // Per-session usage aggregator: hover / completion / link counters are
+    // flushed as one `session_usage` event (see docs/telemetry.md).
+    const session = create_session(reporter);
+    active_session = session;
+    active_reporter = reporter;
+    if (reporter) session.start();
+
+    // Linter diagnostics: latest snapshot per file, reported with session_usage.
+    // The listener is disposed with the extension (context.subscriptions).
+    context.subscriptions.push(diagnostic_telemetry(session));
 
     const view_functions = new Map();
     const func_dir = context.asAbsolutePath("resources/adams_design_functions");
@@ -49,41 +70,30 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
         output_channel.appendLine(
             `[${new Date().toLocaleTimeString()}]: Failed to load function docs: ${err.message}`,
         );
-        if (reporter) {
-            reporter.sendTelemetryErrorEvent("resource_load_failed", {
-                resource_type: "function_docs",
-                error_message: err.message,
-            });
-        }
+        send_error(reporter, "resource_load_failed", {
+            resource_type: "function_docs",
+            error_message: err.message,
+        });
     }
 
     // ---------------------------------------------------------------------------
     // Link Provider
     // ---------------------------------------------------------------------------
-    vscode.languages.registerDocumentLinkProvider(
-        { scheme: "file", language: "adams_cmd" },
-        link_provider(reporter),
-    );
-    vscode.languages.registerDocumentLinkProvider(
-        { scheme: "file", language: "adams_adm" },
-        link_provider(reporter),
-    );
-    vscode.languages.registerDocumentLinkProvider(
-        { scheme: "file", language: "adams_acf" },
-        link_provider(reporter),
-    );
-    vscode.languages.registerDocumentLinkProvider(
-        { scheme: "file", language: "adams_msg" },
-        link_provider(reporter),
-    );
-    vscode.languages.registerDocumentLinkProvider(
-        { scheme: "file", language: "adams_log" },
-        link_provider(reporter),
-    );
-    vscode.languages.registerDocumentLinkProvider(
-        { scheme: "file", language: "adams_to" },
-        link_provider(reporter),
-    );
+    for (const language of [
+        "adams_cmd",
+        "adams_adm",
+        "adams_acf",
+        "adams_msg",
+        "adams_log",
+        "adams_to",
+    ]) {
+        context.subscriptions.push(
+            vscode.languages.registerDocumentLinkProvider(
+                { scheme: "file", language },
+                link_provider(session),
+            ),
+        );
+    }
 
     // ---------------------------------------------------------------------------
     // Completion Provider
@@ -94,21 +104,19 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
         const cmd_files_json = context.asAbsolutePath(
             "resources/adams_view_commands/structured.json",
         );
-        view_commands = JSON.parse(fs.readFileSync(cmd_files_json));
+        view_commands = JSON.parse(fs.readFileSync(cmd_files_json, "utf8"));
         const arg_options_json = context.asAbsolutePath(
             "resources/adams_view_commands/argument_options.json",
         );
-        arg_options = JSON.parse(fs.readFileSync(arg_options_json));
+        arg_options = JSON.parse(fs.readFileSync(arg_options_json, "utf8"));
     } catch (err) {
         output_channel.appendLine(
             `[${new Date().toLocaleTimeString()}]: Failed to load command definitions: ${err.message}`,
         );
-        if (reporter) {
-            reporter.sendTelemetryErrorEvent("resource_load_failed", {
-                resource_type: "command_definitions",
-                error_message: err.message,
-            });
-        }
+        send_error(reporter, "resource_load_failed", {
+            resource_type: "command_definitions",
+            error_message: err.message,
+        });
     }
 
     const command_docs = new Map();
@@ -147,7 +155,7 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     let schema_commands = null;
     if (fs.existsSync(schema_json_path)) {
         try {
-            const schema = JSON.parse(fs.readFileSync(schema_json_path));
+            const schema = JSON.parse(fs.readFileSync(schema_json_path, "utf8"));
             command_tree = schema.command_tree || null;
             schema_commands = schema.commands || null;
         } catch (_) {
@@ -155,29 +163,33 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
         }
     }
 
-    vscode.languages.registerHoverProvider(
-        { scheme: "file", language: "adams_cmd" },
-        cmd_hover_provider(
-            view_functions,
-            view_commands,
-            command_docs,
-            reporter,
-            command_tree,
-            schema_commands,
+    context.subscriptions.push(
+        vscode.languages.registerHoverProvider(
+            { scheme: "file", language: "adams_cmd" },
+            cmd_hover_provider(
+                view_functions,
+                view_commands,
+                command_docs,
+                session,
+                command_tree,
+                schema_commands,
+            ),
         ),
     );
 
-    vscode.languages.registerCompletionItemProvider(
-        { scheme: "file", language: "adams_cmd" },
-        cmd_completion_provider(
-            view_functions,
-            view_commands,
-            arg_options,
-            command_docs,
-            reporter,
-            command_tree,
+    context.subscriptions.push(
+        vscode.languages.registerCompletionItemProvider(
+            { scheme: "file", language: "adams_cmd" },
+            cmd_completion_provider(
+                view_functions,
+                view_commands,
+                arg_options,
+                command_docs,
+                session,
+                command_tree,
+            ),
+            "=", // trigger value completions after arg=
         ),
-        "=", // trigger value completions after arg=
     );
 
     // ---------------------------------------------------------------------------
@@ -189,8 +201,25 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     // ---------------------------------------------------------------------------
     // Commands
     // ---------------------------------------------------------------------------
+    // Internal command run when a completion item is accepted. Not contributed
+    // in package.json, so it is not in the command palette. Registered even when
+    // skipCommandRegistration is set: completion items always reference it.
+    try {
+        context.subscriptions.push(
+            vscode.commands.registerCommand(
+                COMPLETION_ACCEPTED_COMMAND,
+                completion_accepted(session),
+            ),
+        );
+    } catch (err) {
+        output_channel.appendLine(
+            `[${new Date().toLocaleTimeString()}]: Failed to register completion telemetry command: ${err.message}`,
+        );
+    }
+
     if (!skipCommandRegistration) {
         context.subscriptions.push(
+            vscode.commands.registerCommand("msc_adams.activate", () => {}),
             vscode.commands.registerCommand(
                 "msc_adams.macros.makeHeader",
                 make_macro_header(reporter),
@@ -316,8 +345,10 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     output_channel.appendLine(`[${new Date().toLocaleTimeString()}] MSC Adams Extension Activated`);
     if (reporter) {
         const config = vscode.workspace.getConfiguration("msc-adams");
-        reporter.sendTelemetryEvent(
-            "extension_activated",
+        send_extension_activated(
+            reporter,
+            vscode,
+            activation_started_at,
             {
                 schema_loaded: String(!!command_tree),
                 lsp_enabled: String(!!config.get("linter.enabled")),
@@ -335,12 +366,20 @@ function activate(context, enableTelemetry = true, skipCommandRegistration = fal
     }
 }
 
+/**
+ * Flush the last `session_usage` window, then dispose the reporter. The
+ * returned promise is what VS Code awaits, so the final events are delivered.
+ *
+ * @returns {Promise<void>}
+ */
 function deactivate(context) {
     vscode.window.showInformationMessage("MSC Adams Extension Deactivated");
+    const session = active_session;
+    const reporter = active_reporter;
+    active_session = null;
+    active_reporter = null;
+    return shutdown(session, reporter);
 }
-
-const command = "msc_adams.activate";
-vscode.commands.registerCommand(command, () => {});
 
 module.exports = {
     activate,

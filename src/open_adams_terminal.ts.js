@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { start_timer } = require("./telemetry_events.ts.js");
 
 /**
  * Read the original AdamsSetup.bat, replace the self-discovery line
@@ -65,7 +66,7 @@ function generateWrapperScript(adamsSetupBatPath, storageDir) {
  * launch an Adams-configured cmd shell.
  *
  * @param {object} context  VS Code ExtensionContext
- * @returns {{name: string, shellPath: string, shellArgs: string[], cwd: (string|undefined)}}
+ * @returns {import("vscode").TerminalOptions & {name: string, shellPath: string, shellArgs: string[], cwd: (string|undefined)}}
  */
 function getAdamsTerminalOptions(context) {
     var vscode = require("vscode");
@@ -109,13 +110,14 @@ function getAdamsTerminalOptions(context) {
  * @param {object} context        VS Code ExtensionContext
  * @param {object} output_channel VS Code OutputChannel
  * @param {object|null} reporter  Telemetry reporter (optional)
- * @returns {function} Command handler
+ * @returns {() => void} Command handler
  */
 function open_adams_terminal(context, output_channel, reporter) {
     if (reporter === undefined) reporter = null;
 
     return function () {
         var vscode = require("vscode");
+        var timer = start_timer();
 
         if (process.platform !== "win32") {
             vscode.window.showWarningMessage(
@@ -142,11 +144,9 @@ function open_adams_terminal(context, output_channel, reporter) {
                         );
                     }
                 });
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("open_adams_terminal", {
-                    error_type: "config_missing",
-                });
-            }
+            timer.fail(reporter, "open_adams_terminal", "config_missing", {
+                error_type: "config_missing",
+            });
             return;
         }
 
@@ -156,11 +156,9 @@ function open_adams_terminal(context, output_channel, reporter) {
             vscode.window.showErrorMessage(
                 "AdamsSetup.bat not found at: " + adamsSetupBat
             );
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("open_adams_terminal", {
-                    error_type: "setup_bat_missing",
-                });
-            }
+            timer.fail(reporter, "open_adams_terminal", "setup_bat_missing", {
+                error_type: "setup_bat_missing",
+            });
             return;
         }
 
@@ -181,12 +179,10 @@ function open_adams_terminal(context, output_channel, reporter) {
             vscode.window.showErrorMessage(
                 "Failed to create Adams terminal setup script: " + error.message
             );
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("open_adams_terminal", {
-                    error_type: "wrapper_write_failed",
-                    error_message: error.message,
-                });
-            }
+            timer.fail(reporter, "open_adams_terminal", "wrapper_write_failed", {
+                error_type: "wrapper_write_failed",
+                error_message: error.message,
+            });
             return;
         }
 
@@ -214,9 +210,7 @@ function open_adams_terminal(context, output_channel, reporter) {
                     "]: Adams terminal launched with setup script: " +
                     wrapperPath
             );
-            if (reporter) {
-                reporter.sendTelemetryEvent("open_adams_terminal");
-            }
+            timer.ok(reporter, "open_adams_terminal");
         } catch (error) {
             console.log("error: " + error.message);
             output_channel.appendLine(
@@ -225,12 +219,10 @@ function open_adams_terminal(context, output_channel, reporter) {
                     "]: error: " +
                     error.message
             );
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("open_adams_terminal", {
-                    error_type: "terminal_error",
-                    error_message: error.message,
-                });
-            }
+            timer.fail(reporter, "open_adams_terminal", "terminal_error", {
+                error_type: "terminal_error",
+                error_message: error.message,
+            });
         }
     };
 }

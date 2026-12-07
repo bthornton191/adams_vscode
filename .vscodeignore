@@ -19,7 +19,6 @@ stats.html
 .github
 .mypy_cache
 .vscode-test.js
-run-tests.js
 .agents
 .claude
 test_output.txt
@@ -31,6 +30,7 @@ skills-lock.json
 adams-cmd-lsp/**
 .pytest_cache/**
 tsconfig.json
+eslint.config.js
 
 conference_snapshot.md
 skills-lock.json
@@ -65,3 +65,5 @@ node_modules/@microsoft/**/dist-es5/**
 node_modules/@microsoft/**/types/**
 node_modules/@nevware21/**/bundle/**
 
+**/*.map
+coverage/**

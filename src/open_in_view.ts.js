@@ -1,9 +1,11 @@
 const path = require("path");
 const vscode = require("vscode");
 const fs = require("fs");
+const { start_timer } = require("./telemetry_events.ts.js");
 
 function open_in_view(context, output_channel, reporter = null) {
     return (uri) => {
+        const timer = start_timer();
         let dir_name = path.dirname(uri.fsPath);
         let base_name = path.basename(uri.fsPath);
 
@@ -23,11 +25,9 @@ function open_in_view(context, output_channel, reporter = null) {
                         );
                     }
                 });
-            if (reporter) {
-                reporter.sendTelemetryErrorEvent("open_in_view", {
-                    error_type: "config_missing",
-                });
-            }
+            timer.fail(reporter, "open_in_view", "config_missing", {
+                error_type: "config_missing",
+            });
             return;
         }
         console.log(`"${view_launcher}" "${base_name}" "${adams_launch_command}"`);
@@ -35,7 +35,6 @@ function open_in_view(context, output_channel, reporter = null) {
         output_channel.appendLine(
             `[${new Date().toLocaleTimeString()}]: "${view_launcher}" "${base_name}" "${adams_launch_command}"`,
         );
-        if (reporter) reporter.sendTelemetryEvent("open_in_view");
 
         // Launch through a hidden VS Code integrated terminal rather than
         // child_process.exec. The extension host is a GUI process with no
@@ -56,16 +55,16 @@ function open_in_view(context, output_channel, reporter = null) {
             // Do not dispose the terminal: that would kill the shell process
             // tree, potentially taking the just-launched Adams with it.
             terminal.sendText(`"${view_launcher}" "${base_name}" "${adams_launch_command}"`, true);
+            timer.ok(reporter, "open_in_view");
         } catch (error) {
             console.log(`error: ${error.message}`);
             output_channel.appendLine(
                 `[${new Date().toLocaleTimeString()}]: error: ${error.message}`,
             );
-            if (reporter)
-                reporter.sendTelemetryErrorEvent("open_in_view", {
-                    error_type: "terminal_error",
-                    error_message: error.message,
-                });
+            timer.fail(reporter, "open_in_view", "terminal_error", {
+                error_type: "terminal_error",
+                error_message: error.message,
+            });
         }
     };
 }
