@@ -1,6 +1,7 @@
 # Changelog
 
 - [Changelog](#changelog)
+  - [2.9.0 (pre-release, December 7th 2026)](#290-pre-release-december-7th-2026)
   - [2.8.0 (December 7th 2026)](#280-december-7th-2026)
   - [2.7.0 (pre-release, December 2nd 2026)](#270-pre-release-december-2nd-2026)
   - [2.5.1 (December 1st 2026)](#251-december-1st-2026)
@@ -90,17 +91,13 @@
     - [Improvements to the Adams View Python stub files](#improvements-to-the-adams-view-python-stub-files)
     - [Improvements to Debugger](#improvements-to-debugger)
 
-## 2.8.0 (December 7th 2026)
+## 2.9.0 (pre-release, December 7th 2026)
 
-General release of the [2.7.0 pre-release](#270-pre-release-december-2nd-2026): everything listed under 2.7.0 below is now in the stable channel, plus the Open VSX publishing fix. No other code changes since 2.7.0. Requires VS Code 1.82 or newer.
+Pre-release for beta testers, built from `release/next`; the next stable release is 2.10.0. Beta fixes go out as 2.9.1, 2.9.2, and so on. **Requires VS Code 1.91 or newer** (was 1.82); users on an older VS Code stay on 2.8.0 automatically. Everything in 2.8.0 is included. See [beta notes](doc/beta/2.9.0-beta-notes.md).
 
 ### Added
 
 - **CMD linter: Adams product commands are built in.** Commands that Adams products add to Adams View through macros (Adams Car, Adams Machinery, Gear AT, Bearing AT, Adams Driveline, ...; 4,323 commands from 26 products) are now part of the linter's command set, so `amachinery gear adv_3d element tool file_info ...` no longer raises E001 *Unknown command* on a machine without the product's macro files in the workspace. They resolve with abbreviations like native commands, get E002/E004 argument checks from the macro's declared parameters, and get hover, argument/value completion and Find All References from the language server. They live in `adams-cmd-lsp/adams_cmd_lsp/data/product_commands.json`, generated from the Adams source tree by `scripts/generate_product_commands.py` (command keywords, product, parameter names/types/defaults only). Product commands have their own command tree, checked only after the core commands, so no existing abbreviation changes meaning. A workspace macro with the same command (e.g. when editing the Adams source itself) still wins for go-to-definition and argument checks.
-
-### Telemetry schema changes
-
-- **`extension_activated.has_custom_launch_command` now carries information.** It was `"true"` for every activation (the `msc-adams.adamsLaunchCommand` default `mdi.bat` is non-empty). It is now `"true"` only when the setting is not blank / the default `mdi.bat`, i.e. when `adams_launch_kind` is not `unset`, via the new `has_custom_launch_command()` helper in `src/activation_context.ts.js`. Values from 2.7.0 and earlier are always `"true"` and should be ignored.
 
 ### Changed
 
@@ -112,8 +109,19 @@ General release of the [2.7.0 pre-release](#270-pre-release-december-2nd-2026): 
 
 - **Run Selection parameter substitution (`runInAdams.substituteParams`).** A bare `$` (a regex anchor `^abc$`, a price) or a digit-first `$5` / `$1p` in the selection no longer raises the "no definition" pop-up: parameter names now follow Adams' rule (a letter, then letters, digits or `_`). Default values and the `runInAdams.substituteSelf` value are inserted literally, so `$&`, `$$`, `$1` and `` $` `` in them are no longer expanded (`d=a$&b` used to give `a$pb`). A definition with an invalid name (`!$1p:d=$q`) is skipped instead of being read from inside its default.
 - **CMD linter: extra whitespace between command keywords.** A macro call with two spaces (or a tab) between keywords, e.g. `amachinery gear adv_3d element  tool file_info`, raised E001 *Unknown command* even with the macro scanned, because the macro lookup compared the raw text. Adams treats any whitespace run as one separator, and the linter now does too: command keys are whitespace-collapsed in the parser and the macro registry, and diagnostic, hover and reference ranges still cover the text as written.
-- **Open VSX publishing.** Open VSX refuses an extension whose `extensionDependencies` it cannot resolve, and `ms-python.vscode-pylance` is not hosted there (the 2.7.0 publish failed with `Cannot resolve dependency: ms-python.vscode-pylance`, leaving Open VSX on 2.3.1). The release workflow now builds a separate `adams_vscode-openvsx.vsix` without the Pylance dependency (`scripts/make_openvsx_vsix.js`) and publishes that to Open VSX, after `scripts/check_openvsx_deps.js` has confirmed every remaining dependency resolves there. The Marketplace VSIX and the committed `package.json` still depend on Pylance, Python and debugpy.
 - **Query results: list values are parsed correctly.** Adams answers a multi-value query with a Python tuple (`(1, 2, 3)`, `('a', 'b')`); `parseData` split it on `", "` without unwrapping it, so the first number came back `NaN` and string items kept their parentheses and quotes. It now unwraps the tuple (string items are extracted from their quotes, so commas, parentheses and escaped quotes inside a value survive). Also: `on`/`off`/`yes`/`no` with surrounding whitespace now converts to a boolean, and `parseDescription` ignores leading whitespace.
+
+### Telemetry schema changes
+
+- **`extension_activated.has_custom_launch_command` now carries information.** It was `"true"` for every activation (the `msc-adams.adamsLaunchCommand` default `mdi.bat` is non-empty). It is now `"true"` only when the setting is not blank / the default `mdi.bat`, i.e. when `adams_launch_kind` is not `unset`, via the new `has_custom_launch_command()` helper in `src/activation_context.ts.js`. Values from 2.7.0 and earlier are always `"true"` and should be ignored.
+
+## 2.8.0 (December 7th 2026)
+
+General release of the [2.7.0 pre-release](#270-pre-release-december-2nd-2026): everything listed under 2.7.0 below is now in the stable channel, plus the Open VSX publishing fix. No other code changes since 2.7.0. Requires VS Code 1.82 or newer.
+
+### Fixed
+
+- **Open VSX publishing.** Open VSX refuses an extension whose `extensionDependencies` it cannot resolve, and `ms-python.vscode-pylance` is not hosted there (the 2.7.0 publish failed with `Cannot resolve dependency: ms-python.vscode-pylance`, leaving Open VSX on 2.3.1). The release workflow now builds a separate `adams_vscode-openvsx.vsix` without the Pylance dependency (`scripts/make_openvsx_vsix.js`) and publishes that to Open VSX, after `scripts/check_openvsx_deps.js` has confirmed every remaining dependency resolves there. The Marketplace VSIX and the committed `package.json` still depend on Pylance, Python and debugpy.
 
 ## 2.7.0 (pre-release, December 2nd 2026)
 
