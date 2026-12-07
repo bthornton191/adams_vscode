@@ -240,18 +240,34 @@ function evaluate_exp(exp, log = () => {}, done = (data, err) => {}, options = {
  * @returns {Array} - The type and number of the data
  */
 function parseDescription(response) {
-    let result = response.split(/[ :]+/);
+    let result = response.trim().split(/[ :]+/);
     let type_ = result[1];
     let num = parseInt(result[2]);
 
     return [type_, num];
 }
 
+/**
+ * Parse the data line of a query reply.
+ *
+ * Adams answers a multi-value query with a Python tuple repr, e.g. "(1, 2, 3)"
+ * or "('a', 'b')". For `num > 1` such a reply is unwrapped; any other
+ * multi-value reply (e.g. "1, 2, 3") is split on ", ". A single value
+ * (`num <= 1`) is never unwrapped.
+ * @param {String} response - The data line from the server
+ * @param {String} type_ - "int", "float" or "str" (from parseDescription)
+ * @param {*} num - The element count (from parseDescription)
+ * @returns {*} - A value, or an array of values when `num > 1`
+ */
 function parseData(response, type_, num) {
+    function isBoolean(val) {
+        return ["on", "off", "yes", "no"].includes(val.trim().toLowerCase());
+    }
+
     function convertType(type_, val) {
-        if (type_ === "str" && ["on", "off", "yes", "no"].includes(val.toLowerCase())) {
+        if (type_ === "str" && isBoolean(val)) {
             // Handle boolean values
-            val = val.toLowerCase() === "on" || val.toLowerCase() === "yes";
+            val = ["on", "yes"].includes(val.trim().toLowerCase());
         } else if (type_ == "int") {
             // Handle integer values
             val = parseInt(val);
@@ -266,9 +282,38 @@ function parseData(response, type_, num) {
         return val;
     }
 
+    /**
+     * Items of a Python tuple repr of strings. Python keeps commas and
+     * parentheses inside the quotes and switches to double quotes when the
+     * value contains a single quote, so the tuple is never split on commas.
+     * @returns {String[]|null} - null when no quoted item is found
+     */
+    function quotedItems(tuple) {
+        const items = [];
+        const re = /'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"/g;
+        let m;
+        while ((m = re.exec(tuple)) !== null) {
+            const raw = m[1] !== undefined ? m[1] : m[2];
+            items.push(raw.replace(/\\(['"\\])/g, "$1"));
+        }
+        return items.length > 0 ? items : null;
+    }
+
     let data;
     if (parseInt(num) > 1) {
-        data = response.split(", ").map((val) => convertType(type_, val));
+        const text = response.trim();
+        const isTuple = text.startsWith("(") && text.endsWith(")");
+        let parts;
+        if (isTuple && (type_ === "int" || type_ === "float")) {
+            parts = text.slice(1, -1).split(",").map((val) => val.trim());
+        } else if (isTuple && type_ === "str") {
+            // Quoted items are data: only the on/off/yes/no check applies.
+            const items = quotedItems(text);
+            if (items) {
+                return items.map((val) => (isBoolean(val) ? convertType(type_, val) : val));
+            }
+        }
+        data = (parts || response.split(", ")).map((val) => convertType(type_, val));
     } else {
         data = convertType(type_, response);
     }

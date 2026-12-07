@@ -404,6 +404,17 @@ suite("mock_command_server", function () {
             assert.strictEqual(await runQuery("b"), false);
         });
 
+        test("evaluate_exp unwraps the faithful default tuple repr (no rawData)", async () => {
+            mock.configure({
+                queries: {
+                    ints: { type: "int", values: [1, 2, 3] },
+                    strs: { type: "str", values: ["a", "b"] },
+                },
+            });
+            assert.deepStrictEqual(await runQuery("ints"), [1, 2, 3]);
+            assert.deepStrictEqual(await runQuery("strs"), ["a", "b"]);
+        });
+
         test("evaluate_exp joins multi-value data on ', ' (the form parseData documents)", async () => {
             mock.configure({ queries: { v: { type: "int", values: [1, 2, 3], rawData: "1, 2, 3" } } });
             assert.deepStrictEqual(await runQuery("v"), [1, 2, 3]);

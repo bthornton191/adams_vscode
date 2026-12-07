@@ -3,8 +3,8 @@
  * ("query: <type> : <count> : <bytes>") and parseData (the data line, converted
  * by type). Pure functions; no Adams, no mock server.
  *
- * Tests marked KNOWN BUG pin what the code does today so a fix has to update
- * them on purpose; each names the behaviour that is wrong.
+ * The tuple-repr, boolean-whitespace and leading-whitespace cases used to be
+ * pinned as KNOWN BUG tests; they now assert the corrected behaviour.
  */
 const assert = require("assert");
 const { parseDescription, parseData } = require("../src/aview.ts.js");
@@ -31,12 +31,10 @@ suite("aview parseDescription", () => {
     test("trailing newline does not change the result", () => {
         assert.deepStrictEqual(parseDescription("query: int : 1 : 0\n"), ["int", 1]);
     });
-    test("KNOWN BUG: leading whitespace shifts the fields (send_query's regex allows it)", () => {
-        // QUERY_DESCRIPTION accepts /^\s*query:/ but parseDescription splits on
-        // the leading space, so the type becomes "query" and the count NaN.
-        const [type_, num] = parseDescription("  query: int : 3 : 12");
-        assert.strictEqual(type_, "query");
-        assert.ok(Number.isNaN(num));
+    test("leading whitespace is ignored (send_query's regex allows it)", () => {
+        // QUERY_DESCRIPTION accepts /^\s*query:/; the fields must not shift.
+        assert.deepStrictEqual(parseDescription("  query: int : 3 : 12"), ["int", 3]);
+        assert.deepStrictEqual(parseDescription("\n\t query: str : 1 : 0\n"), ["str", 1]);
     });
 });
 
@@ -57,11 +55,9 @@ suite("aview parseData", () => {
             assert.strictEqual(parseData("off", "str", 1), false);
             assert.strictEqual(parseData("No", "str", 1), false);
         });
-        test("KNOWN BUG: a boolean with surrounding whitespace is not converted", () => {
-            // The on/off/yes/no test runs before the trim, so "ON\n" falls
-            // through to the string branch and comes back as the string "ON".
-            assert.strictEqual(parseData("ON\n", "str", 1), "ON");
-            assert.strictEqual(parseData(" off ", "str", 1), "off");
+        test("a boolean with surrounding whitespace is converted", () => {
+            assert.strictEqual(parseData("ON\n", "str", 1), true);
+            assert.strictEqual(parseData(" off ", "str", 1), false);
         });
         test("a string that merely contains 'on' is not a boolean", () => {
             assert.strictEqual(parseData("online", "str", 1), "online");
@@ -82,10 +78,40 @@ suite("aview parseData", () => {
         test("list: booleans are converted per element", () => {
             assert.deepStrictEqual(parseData("on, off, x", "str", 3), [true, false, "x"]);
         });
-        test("KNOWN BUG: Adams' tuple repr keeps its parentheses and quotes", () => {
-            // Adams answers a multi-value str as "('a', 'b')" (see
-            // mock_command_server.js); parseData does not strip it.
-            assert.deepStrictEqual(parseData("('a', 'b')", "str", 2), ["('a'", "'b')"]);
+        test("Adams' tuple repr is unwrapped", () => {
+            // Adams answers a multi-value str as "('a', 'b')" (see mock_command_server.js).
+            assert.deepStrictEqual(parseData("('a', 'b')", "str", 2), ["a", "b"]);
+        });
+        test("tuple items keep commas and parentheses inside the quotes", () => {
+            assert.deepStrictEqual(parseData("('a, b', '(c)', 'd')", "str", 3), ["a, b", "(c)", "d"]);
+        });
+        test("tuple items: an escaped quote is unescaped", () => {
+            assert.deepStrictEqual(parseData("('it\\'s', 'x')", "str", 2), ["it's", "x"]);
+        });
+        test("tuple items: a double-quoted item (Python's repr of a value containing ')", () => {
+            assert.deepStrictEqual(parseData("(\"it's\", 'x')", "str", 2), ["it's", "x"]);
+        });
+        test("tuple items: an escaped backslash is unescaped", () => {
+            assert.deepStrictEqual(parseData("('C:\\\\tmp', 'x')", "str", 2), ["C:\\tmp", "x"]);
+        });
+        test("tuple items: whitespace inside the quotes is data", () => {
+            assert.deepStrictEqual(parseData("(' a ', 'b')", "str", 2), [" a ", "b"]);
+        });
+        test("tuple items: booleans are converted per element", () => {
+            assert.deepStrictEqual(parseData("('on', 'x', 'No')", "str", 3), [true, "x", false]);
+        });
+        test("tuple with a trailing newline", () => {
+            assert.deepStrictEqual(parseData("('a', 'b')\n", "str", 2), ["a", "b"]);
+        });
+        test("tuple without quoted items falls back to the ', ' split", () => {
+            assert.deepStrictEqual(parseData("(a, b)", "str", 2), ["(a", "b)"]);
+        });
+        test("a single value that starts with ( is not unwrapped", () => {
+            assert.strictEqual(parseData("(a, b)", "str", 1), "(a, b)");
+            assert.strictEqual(parseData("('a')", "str", 1), "('a')");
+        });
+        test("a non-tuple multi-value reply keeps the ', ' split", () => {
+            assert.deepStrictEqual(parseData("a, b, c", "str", 3), ["a", "b", "c"]);
         });
     });
 
@@ -103,10 +129,14 @@ suite("aview parseData", () => {
         test("on/off is only a boolean for str: an int stays numeric (NaN)", () => {
             assert.ok(Number.isNaN(parseData("on", "int", 1)));
         });
-        test("KNOWN BUG: Adams' tuple repr makes the first element NaN", () => {
-            const data = parseData("(1, 2, 3)", "int", 3);
-            assert.ok(Number.isNaN(data[0]));
-            assert.deepStrictEqual(data.slice(1), [2, 3]);
+        test("Adams' tuple repr is unwrapped", () => {
+            assert.deepStrictEqual(parseData("(1, 2, 3)", "int", 3), [1, 2, 3]);
+        });
+        test("tuple with a trailing newline and no spaces", () => {
+            assert.deepStrictEqual(parseData("(1,2,3)\n", "int", 3), [1, 2, 3]);
+        });
+        test("a single value that starts with ( is not unwrapped", () => {
+            assert.ok(Number.isNaN(parseData("(1)", "int", 1)));
         });
     });
 
@@ -117,6 +147,9 @@ suite("aview parseData", () => {
         });
         test("list", () => {
             assert.deepStrictEqual(parseData("1.5, 2.5", "float", 2), [1.5, 2.5]);
+        });
+        test("Adams' tuple repr is unwrapped", () => {
+            assert.deepStrictEqual(parseData("(1.5, 2.0, 3.0)", "float", 3), [1.5, 2, 3]);
         });
         test("non-numeric becomes NaN", () => {
             assert.ok(Number.isNaN(parseData("x", "float", 1)));
