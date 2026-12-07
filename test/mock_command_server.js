@@ -31,8 +31,9 @@
  *  - The third description field is the payload size in bytes for multi-value
  *    numerics (4 per element) and 0 otherwise.
  *  - Multi-value data is a Python tuple repr, "(1, 2, 3)". `src/aview.ts.js`
- *    parseData splits on ", " and does not strip the parentheses, so the first
- *    element comes back as NaN / "(1" (bug, not fixed here: no src change).
+ *    parseData unwraps it (numbers: split on ","; strings: the quoted items are
+ *    extracted, never split on the comma). A multi-value reply that is not a
+ *    tuple, like "1, 2, 3", is still split on ", ".
  *    The mock is faithful to Adams by default. Use `rawData` to send exactly
  *    the string a test wants instead (e.g. "1, 2, 3", the form parseData
  *    documents).
