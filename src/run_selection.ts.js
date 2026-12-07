@@ -255,7 +255,7 @@ function format_adams_cmd(selected_text, full_text, lib_name) {
     let replace_self = lib_name;
 
     // Replace all instances of '$_self' with '.mdi'
-    selected_text = selected_text.replace(/\$_self/g, replace_self);
+    selected_text = selected_text.replace(/\$_self/g, () => replace_self);
 
     // Check if parameter substitution is enabled
     if (vscode.workspace.getConfiguration("msc-adams").get("runInAdams.substituteParams") == true) {
@@ -264,7 +264,7 @@ function format_adams_cmd(selected_text, full_text, lib_name) {
         let defs = full_text.match(/^(?:!)[ \t]*(\$[a-zA-Z0-9_]*)(:.*$)?/gm) || [];
 
         // Then, get all parameter references
-        let refs = selected_text.match(/\$('?)([a-zA-Z0-9_]*)\1/g) || [];
+        let refs = selected_text.match(/\$('?)([A-Za-z][A-Za-z0-9_]*)\1/g) || [];
 
         // Make a set to store parameter references that have no definition
         let no_def = [];
@@ -277,11 +277,13 @@ function format_adams_cmd(selected_text, full_text, lib_name) {
             // Loop over the parameter definitions
             let found = false;
             for (let def of defs) {
+                // Read the name right after the '!' only (never from inside the default).
+                // A definition with an invalid name (!$1p, !$) is skipped.
+                const def_name = def.match(/^![ \t]*\$('?)([A-Za-z][A-Za-z0-9_]*)\1(?![A-Za-z0-9_])/);
+                if (!def_name) continue;
+
                 // If the parameter name matches the parameter definition
-                if (
-                    "$" + def.match(/\$('?)([a-zA-Z0-9_]*)\1/)[2].replace(/'/g, "") ==
-                    ref.replace(/'/g, "")
-                ) {
+                if ("$" + def_name[2] == ref.replace(/'/g, "")) {
                     // If the parameter definition has a default value
                     if (def.match(/.+:d=([^:]*).*/i)) {
                         // Get the default value
@@ -292,7 +294,7 @@ function format_adams_cmd(selected_text, full_text, lib_name) {
                             .replace(/'/g, "");
 
                         // Replace the parameter reference with the default value
-                        selected_text = selected_text.replace(ref, val);
+                        selected_text = selected_text.replace(ref, () => val);
                     } else {
                         // If there is no default value, add the parameter reference to the list
                         no_default.push(ref);
