@@ -1,7 +1,7 @@
 # Changelog
 
 - [Changelog](#changelog)
-  - [Unreleased](#unreleased)
+  - [2.8.0 (December 7th 2026)](#280-december-7th-2026)
   - [2.7.0 (pre-release, December 2nd 2026)](#270-pre-release-december-2nd-2026)
   - [2.5.1 (December 1st 2026)](#251-december-1st-2026)
   - [2.5.0 (December 1st 2026)](#250-december-1st-2026)
@@ -90,7 +90,9 @@
     - [Improvements to the Adams View Python stub files](#improvements-to-the-adams-view-python-stub-files)
     - [Improvements to Debugger](#improvements-to-debugger)
 
-## [Unreleased]
+## 2.8.0 (December 7th 2026)
+
+General release of the [2.7.0 pre-release](#270-pre-release-december-2nd-2026): everything listed under 2.7.0 below is now in the stable channel, plus the Open VSX publishing fix. No other code changes since 2.7.0. Requires VS Code 1.82 or newer.
 
 ### Fixed
 
