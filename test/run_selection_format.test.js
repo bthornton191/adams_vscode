@@ -4,9 +4,6 @@
  *
  * The setting is read at call time, so each test stubs getConfiguration and
  * restores it in `finally`.
- *
- * Tests marked KNOWN BUG pin what the code does today so a fix has to update
- * them on purpose; each names the behaviour that is wrong.
  */
 const assert = require("assert");
 const vscode = require("vscode");
@@ -203,20 +200,77 @@ suite("format_adams_cmd", () => {
         });
     });
 
-    suite("KNOWN BUGS", () => {
-        test("KNOWN BUG: a bare '$' in the selection is reported as an undefined parameter", () => {
-            // The reference regex allows an empty name, so '$' alone (end-of-line
-            // anchor in a regex string, a price) raises the error pop-up.
+    suite("parameter names follow Adams' rule (letter first, then letters/digits/_)", () => {
+        test("a bare '$' in the selection is not a parameter reference", () => {
+            // End-of-line anchor in a regex string, a price: must not raise the pop-up.
             const { text, errors } = substitute("regex ^abc$ end", DEFS);
             assert.strictEqual(text, "regex ^abc$ end");
-            assert.strictEqual(errors.length, 1);
-            assert.ok(errors[0].includes("$ (no definition)"), errors[0]);
+            assert.strictEqual(errors.length, 0);
         });
-        test("KNOWN BUG: '$&' in a default is expanded by String.replace", () => {
-            // The default is passed to String.replace as the replacement
-            // string, so '$&' (the matched text) is interpreted.
+        test("'$5' and '$1p' (digit-first) are not parameter references", () => {
+            for (const sel of ["cost=$5", "x=$1p", "$ $5 $1p"]) {
+                const { text, errors } = substitute(sel, DEFS);
+                assert.strictEqual(text, sel);
+                assert.deepStrictEqual(errors, []);
+            }
+        });
+        test("quoted $'p' glued to '_1' is substituted", () => {
+            const { text, errors } = substitute("$'p'_1", "!$p:d=v\n");
+            assert.strictEqual(text, "v_1");
+            assert.deepStrictEqual(errors, []);
+        });
+        test("a digit-first definition line (!$1p:d=x) in the file does not throw", () => {
+            const { text, errors } = substitute("x=$p", "!$1p:d=x\n!$:d=y\n!$p:d=abc\n");
+            assert.strictEqual(text, "x=abc");
+            assert.deepStrictEqual(errors, []);
+        });
+        test("!$1p:d=$q does not define $q from inside the default", () => {
+            let r = { text: "", errors: [""] };
+            assert.doesNotThrow(() => {
+                r = substitute("$q", "!$1p:d=$q\n");
+            });
+            assert.strictEqual(r.text, "$q");
+            assert.strictEqual(r.errors.length, 1);
+            assert.ok(r.errors[0].includes("$q (no definition)"), r.errors[0]);
+        });
+        test("a definition whose name continues past the reference's name is not matched (!$abc_1 is not $abc)", () => {
+            const { text, errors } = substitute("x=$abc", "!  $abc_1:t=real:d=2\n");
+            assert.strictEqual(text, "x=$abc");
+            assert.ok(errors[0].includes("$abc (no definition)"), errors[0]);
+        });
+        test("name with underscore and digits after the first letter is substituted", () => {
+            const { text, errors } = substitute("x=$abc_1", "!  $abc_1:t=real:d=2\n");
+            assert.strictEqual(text, "x=2");
+            assert.deepStrictEqual(errors, []);
+        });
+    });
+
+    suite("default and $_self values are inserted literally", () => {
+        test("'$&' in a default", () => {
             const { text } = substitute("x=$p", "!$p:d=a$&b\n");
-            assert.strictEqual(text, "x=a$pb");
+            assert.strictEqual(text, "x=a$&b");
+        });
+        test("'$$' in a default", () => {
+            assert.strictEqual(substitute("x=$p", "!$p:d=$$\n").text, "x=$$");
+        });
+        test("'$1' in a default", () => {
+            assert.strictEqual(substitute("x=$p", "!$p:d=x$1y\n").text, "x=x$1y");
+        });
+        test("a backtick pattern ($`) in a default", () => {
+            // Quotes are stripped from defaults, so $' cannot be tested; $` can.
+            assert.strictEqual(substitute("pre $p post", "!$p:d=a$`b\n").text, "pre a$`b post");
+        });
+        test("substituteSelf value containing '$&' is inserted literally for $_self", () => {
+            const r = withSettings({ "runInAdams.substituteParams": false }, () =>
+                format_adams_cmd("part create $_self", "", ".l$&"),
+            );
+            assert.strictEqual(r, "part create .l$&");
+        });
+        test("substituteSelf value containing '$$' is inserted literally", () => {
+            const r = withSettings({ "runInAdams.substituteParams": false }, () =>
+                format_adams_cmd("a=$_self b=$_self", "", ".l$$"),
+            );
+            assert.strictEqual(r, "a=.l$$ b=.l$$");
         });
     });
 });
